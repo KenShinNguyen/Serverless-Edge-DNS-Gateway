@@ -9,10 +9,10 @@ Dịch vụ DNS-over-HTTPS (DoH) bảo mật, hiệu năng cao, chạy trên h�
 
 *   **Mức độ sử dụng miễn phí**: chạy hoàn toàn trên gói Free của Cloudflare Pages với hạn mức 100,000 requests mỗi ngày. Với mức tiêu thụ trung bình 200 – 4000 requests/thiết bị/ngày, bạn có thể sử dụng khoảng 10-20 thiết bị trên cùng một tài khoản (thậm chí 100-200 thiết bị nếu dùng thông thường)
 *   **Hỗ trợ Custom Domain**: Dễ dàng gắn tên miền riêng để có địa chỉ DNS ngắn gọn, chuyên nghiệp. Bạn có thể sử dụng nhiều tài khoản Cloudflare khác nhau để nhân bản hạn mức (x100k/tài khoản) mà vẫn dùng được tên miền tùy chỉnh.
-*   **Chặn quảng cáo thông minh**: Tự động lọc quảng cáo tại Edge bằng các danh sách chuyên nghiệp (AdGuard, ABPVN, Bypass-VN...), được cập nhật tự động mỗi giờ.
+*   **Chặn quảng cáo thông minh**: Tự động lọc quảng cáo tại Edge bằng các danh sách chuyên nghiệp (AdGuard, hostsVN, HaGeZi...), được cập nhật tự động mỗi giờ.
 *   **Tối ưu hóa vị trí địa lý (ECS - RFC 7871)**: Tự động chèn EDNS Client Subnet (IPv4 `/24`, IPv6 `/48`) để đảm bảo các CDN (như Akamai, CloudFront, Fastly, BunnyCDN, Gcore) điều hướng bạn đến máy chủ gần nhất.
 *   **Độ tin cậy cao với hệ thống dự phòng**: 
-    *   **Primary/Fallback**: Tự động chuyển sang máy chủ Cloudflare Gateway dự phòng nếu máy chủ chính gặp sự cố.
+    *   **Primary/Fallback**: Tự động chuyển sang máy chủ DoH dự phòng nếu máy chủ chính gặp sự cố.
     *   **Geo-Bypass**: Tự động phát hiện kết quả bị chặn địa lý (loopback 127.0.0.1) và phân giải lại qua **Quad9 DNS**.
 *   **Bộ lọc truy vấn sớm (Edge Filtering)**: Loại bỏ các truy vấn không cần thiết (`ANY`, `AAAA`, `PTR`, `HTTPS`) ngay tại Edge để tiết kiệm tài nguyên và tăng tốc độ phản hồi.
 *   **Lớp bảo vệ TLD nội bộ**: Ngăn rò rỉ các domain nội bộ (như `.local`, `.lan`, trang quản trị router) ra môi trường internet bằng cách trả về `NXDOMAIN` ngay lập tức.
@@ -38,19 +38,22 @@ Dịch vụ DNS-over-HTTPS (DoH) bảo mật, hiệu năng cao, chạy trên h�
 
 ## ⚙️ Cấu hình (`functions/[[path]].js`)
 
-Các cài đặt chi tiết nằm ở phần đầu của file [functions/[[path]].js](functions/[[path]].js#L2-L30).
+Các cài đặt chi tiết nằm ở phần đầu của file [functions/[[path]].js](functions/%5B%5Bpath%5D%5D.js).
 
 ### Hệ thống phân giải (Resolvers)
-Các thông số dưới đây đã được cấu hình tối ưu sẵn theo mặc định.
+Để áp dụng chính sách Cloudflare Gateway của bạn, đặt `UPSTREAM_PRIMARY` và `UPSTREAM_FALLBACK` thành URL DoH HTTPS của hai DNS location trong phần cấu hình dự án Pages. Lưu URL riêng dưới dạng Secret rồi triển khai lại. Mặc định gateway dùng hai DNS location gốc của repo.
 
-> [!IMPORTANT]
-> Chỉ duy nhất **Cloudflare Gateway** mới đảm bảo trả về kết quả CDN chính xác nhất cho các dịch vụ như Akamai. Bạn có thể sử dụng UPSTREAM mặc định có sẵn, hoặc tự tạo [DNS locations](https://dash.cloudflare.com/?to=/:account/one/networks/resolvers-proxies) riêng trong tài khoản Cloudflare của mình.
-
-| Hằng số | Mặc định | Mô tả |
-| :--- | :--- | :--- |
-| `UPSTREAM_PRIMARY` | Cloudflare Gateway | URL máy chủ phân giải chính. |
-| `UPSTREAM_FALLBACK` | Cloudflare Gateway | Máy chủ phân giải dự phòng. |
+| Biến | Giá trị mặc định | Mục đích |
+| --- | --- | --- |
+| `UPSTREAM_PRIMARY` | `https://1dy4kc9lts.cloudflare-gateway.com/dns-query` | Cloudflare Gateway chính. |
+| `UPSTREAM_FALLBACK` | `https://hjuoeyobhf.cloudflare-gateway.com/dns-query` | Dùng khi máy chủ chính gặp lỗi. |
 | `UPSTREAM_GEO_BYPASS`| `dns.quad9.net` | Dùng khi máy chủ chính trả về loopback (127.0.0.1). |
+
+### Quyền truy cập và token
+
+Mặc định, thiết bị có thể truy cập công khai `/dns-query`. Để giới hạn truy cập, đặt Secret `DOH_ACCESS_TOKEN` trong dự án Pages thành chuỗi ngẫu nhiên dài gồm các ký tự an toàn cho URL rồi triển khai lại. Thiết bị hỗ trợ header có thể gửi `Authorization: Bearer <token>`. Với ứng dụng chỉ nhận URL, dùng `/dns-query/<token>`. Thiết bị Apple tải cấu hình tại `/apple/<token>`. Cả URL và file cấu hình đều chứa token nên hãy giữ riêng khi chia sẻ log hoặc ảnh màn hình.
+
+Hai workflow GitHub Actions dùng token tự động của GitHub. Riêng Worker cron tùy chọn cần Secret `CF_API_TOKEN` với quyền **Zone → DNS → Edit** trên zone cần cập nhật. Đặt thêm `CF_ZONE_ID`, `CF_RECORD_ID` của bản ghi CNAME hiện có và `CNAME_TARGETS` là danh sách hostname phân cách bằng dấu phẩy hoặc khoảng trắng trên Worker này.
 
 ### Tối ưu hóa tại Edge
 | Hằng số | Mặc định | Mô tả |
@@ -71,8 +74,10 @@ Các quy tắc nằm trong thư mục `rules/`. Khi bạn thực hiện thay đ�
 Các quy tắc chi tiết:
 
 *   **`blocklists.txt`** / **`allowlists.txt`**: Được cập nhật tự động mỗi giờ.
-    *   **Cơ chế**: Nếu một domain nằm trong `allowlists.txt`, nó sẽ luôn được cho phép kể cả khi có tên trong `blocklists.txt` (giúp tránh việc chặn nhầm).
-    *   **Cách cấu hình**: Thay đổi các URL trong lệnh `curl` bên trong file [update_lists.sh](update_lists.sh#L34-L43) để thêm hoặc bớt các nguồn chặn/mở chặn.
+    *   **Cơ chế**: Mỗi mục khớp cả tên miền và tên miền con theo ranh giới nhãn DNS. Nếu truy vấn khớp allowlist, quy tắc này được ưu tiên hơn blocklist. Miền nội bộ trả NXDOMAIN ngay tại gateway.
+    *   **Khi tải lỗi**: Gateway giữ bộ quy tắc đã tải thành công và thử lại ở truy vấn đầu tiên sau một phút. Nếu chưa có bộ quy tắc nào, gateway trả DNS SERVFAIL. Mỗi danh sách chặn, cho phép và miền nội bộ cần ít nhất một mục khi bật.
+    *   Blocklist tự sinh có dòng đầu chứa SHA-256 để gateway tra trực tiếp trên dữ liệu đã sắp xếp. Nếu tự sửa blocklist, hãy xóa dòng đầu do script sinh. Danh sách thuần có thể ghi theo thứ tự bất kỳ.
+    *   **Cách cấu hình**: Thay đổi các URL trong lệnh `curl` bên trong file [update_lists.sh](update_lists.sh) để thêm hoặc bớt các nguồn chặn/mở chặn.
 *   **`private_tlds.txt`**: Thêm các domain nội bộ hoặc URL router của riêng bạn vào đây.
 *   **`redirect_rules.txt`**: Điều hướng domain bằng cơ chế CNAME Injection (Domain A -> CNAME -> Domain B). Giúp tùy chỉnh CDN chính xác theo ý muốn.
     *   **Định dạng**: `domain-nguon domain-dich`

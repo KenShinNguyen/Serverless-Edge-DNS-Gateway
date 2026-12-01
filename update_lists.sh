@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -o pipefail
 
 # Định nghĩa đường dẫn tương đối trong Github Workspace
 DIR="rules"
@@ -81,10 +80,11 @@ extract_any_domains() {
 
 # ============================================================================
 # Download list từ một URL với retries
-# Ghi exit code vào $LAST_CURL_EXIT, trả về nội dung qua stdout
+# Ghi exit code vào $LAST_CURL_EXIT, mỗi lần thử ghi mới vào file đích
 # ============================================================================
 download_list() {
   local url="$1"
+  local output="$2"
   local max_retries=4
   local retry=0
   local exit_code=1
@@ -92,7 +92,7 @@ download_list() {
 
   while [ $retry -lt $max_retries ]; do
     # tăng timeout và giữ --compressed và -L (đã có -S in -fsSL)
-    if curl -fsSL --connect-timeout 30 --max-time 180 --compressed -A "$ua" "$url"; then
+    if curl -fsSL --connect-timeout 30 --max-time 180 --compressed -A "$ua" -o "$output" "$url"; then
       echo 0 > "$LAST_CURL_EXIT"
       return 0
     else
@@ -152,9 +152,15 @@ for url in "${BLOCK_URLS[@]}"; do
   echo "⏳ Fetching: $url"
 
   DL_TMP=$(mktemp)
-  if download_list "$url" > "$DL_TMP"; then
+  if download_list "$url" "$DL_TMP"; then
     # Extract và đếm domains từ source này (stream từ file tạm)
     domain_count=$(extract_block_domains < "$DL_TMP" | tee -a "$BLOCK_TMP" | wc -l)
+    if [ "$domain_count" -eq 0 ]; then
+      echo "   ❌ Không có domain từ $url" | tee -a "$STATS_FILE"
+      BLOCK_FAILED_COUNT=$((BLOCK_FAILED_COUNT + 1))
+      rm -f "$DL_TMP"
+      continue
+    fi
     # Rule ngoại lệ (@@) của chính nguồn này → allowlist, KHÔNG phải blocklist
     exc_count=$(extract_allow_domains < "$DL_TMP" | tee -a "$ALLOW_TMP" | wc -l)
     if [ "$exc_count" -gt 0 ]; then
@@ -186,7 +192,8 @@ echo "────────────────────────�
 
 if [ "$BLOCK_FAILED_COUNT" -gt 0 ]; then
   echo ""
-  echo "⚠️  WARNING: $BLOCK_FAILED_COUNT/$TOTAL_BLOCK_URLS nguồn thất bại — blocklist có thể thiếu dữ liệu."
+  echo "❌ $BLOCK_FAILED_COUNT/$TOTAL_BLOCK_URLS nguồn chặn thất bại. Giữ nguyên hai danh sách." >&2
+  exit 1
 fi
 
 if [ "$TOTAL_BLOCK_DOMAINS" -lt "$MIN_DOMAINS" ]; then
@@ -194,13 +201,6 @@ if [ "$TOTAL_BLOCK_DOMAINS" -lt "$MIN_DOMAINS" ]; then
   echo "⚠️  ERROR: Chỉ trích xuất được $TOTAL_BLOCK_DOMAINS domain (< $MIN_DOMAINS)"
   echo "   Có thể tất cả nguồn đều timeout/fail."
   echo "   Giữ nguyên blocklist hiện tại." >&2
-  exit 1
-fi
-
-if [ "$BLOCK_FAILED_COUNT" -gt $((TOTAL_BLOCK_URLS / 2)) ]; then
-  echo ""
-  echo "⚠️  ERROR: Hơn nửa số nguồn thất bại ($BLOCK_FAILED_COUNT/$TOTAL_BLOCK_URLS)."
-  echo "   Giữ nguyên blocklist hiện tại để tránh publish list thiếu." >&2
   exit 1
 fi
 
@@ -231,9 +231,7 @@ echo ""
 
 # Danh sách URLs allowlist từ AdGuard
 # Mọi URL dưới đây đã được kiểm chứng trả HTTP 200 và soi nội dung thật.
-# Trước khi thêm nguồn mới, hãy curl thử: một URL 404 KHÔNG làm workflow đỏ ngay
-# ở bước tải (chỉ retry rồi cảnh báo), nhưng nếu mọi nguồn hỏng thì chốt an toàn
-# MIN_ALLOW_DOMAINS sẽ exit 1 và chặn luôn việc cập nhật blocklist.
+# Bất kỳ nguồn nào lỗi hoặc không có domain đều dừng cập nhật.
 declare -a ALLOW_URLS=(
   # AdGuard DNS filter — domain mà chính tác giả filter loại trừ (~1.100 + ~420)
   "https://raw.githubusercontent.com/AdguardTeam/AdGuardSDNSFilter/master/Filters/exclusions.txt"
@@ -268,9 +266,15 @@ for url in "${ALLOW_URLS[@]}"; do
   echo "⏳ Fetching: $url"
 
   DL_TMP=$(mktemp)
-  if download_list "$url" > "$DL_TMP"; then
+  if download_list "$url" "$DL_TMP"; then
     # Extract và đếm domains từ source này
     domain_count=$(extract_any_domains < "$DL_TMP" | tee -a "$ALLOW_TMP" | wc -l)
+    if [ "$domain_count" -eq 0 ]; then
+      echo "   ❌ Không có domain từ $url" | tee -a "$STATS_FILE"
+      ALLOW_FAILED_COUNT=$((ALLOW_FAILED_COUNT + 1))
+      rm -f "$DL_TMP"
+      continue
+    fi
     echo "   ✅ Success: $domain_count domains" | tee -a "$STATS_FILE"
     ALLOW_SUCCESS_COUNT=$((ALLOW_SUCCESS_COUNT + 1))
     TOTAL_ALLOW_DOMAINS=$((TOTAL_ALLOW_DOMAINS + domain_count))
@@ -295,13 +299,7 @@ echo "────────────────────────�
 
 if [ "$ALLOW_FAILED_COUNT" -gt 0 ]; then
   echo ""
-  echo "⚠️  WARNING: $ALLOW_FAILED_COUNT/$TOTAL_ALLOW_URLS nguồn allowlist thất bại."
-fi
-
-if [ "$ALLOW_FAILED_COUNT" -gt $((TOTAL_ALLOW_URLS / 2)) ]; then
-  echo ""
-  echo "⚠️  ERROR: Hơn nửa số nguồn allowlist thất bại ($ALLOW_FAILED_COUNT/$TOTAL_ALLOW_URLS)." >&2
-  echo "   Giữ nguyên cả hai danh sách hiện tại để tránh mở chặn hoặc chặn nhầm." >&2
+  echo "❌ $ALLOW_FAILED_COUNT/$TOTAL_ALLOW_URLS nguồn cho phép thất bại. Giữ nguyên hai danh sách." >&2
   exit 1
 fi
 
@@ -336,10 +334,10 @@ fi
 # ============================================================================
 echo ""
 echo "🧹 Loại bỏ domain nằm trong allowlist khỏi blocklist..."
-LC_ALL=C comm -23 "$BLOCK_TMP.sorted" "$ALLOW_CANDIDATE" > "$BLOCK_CANDIDATE"
+LC_ALL=C comm -23 "$BLOCK_TMP.sorted" "$ALLOW_CANDIDATE" > "$BLOCK_TMP"
 rm -f "$BLOCK_TMP.sorted"
 
-FINAL_BLOCK_COUNT=$(wc -l < "$BLOCK_CANDIDATE")
+FINAL_BLOCK_COUNT=$(wc -l < "$BLOCK_TMP")
 OVERLAP=$((DEDUPED_BLOCK_COUNT - FINAL_BLOCK_COUNT))
 
 MAX_BLOCKLIST_DROP_PERCENT=${MAX_BLOCKLIST_DROP_PERCENT:-20}
@@ -347,8 +345,16 @@ MAX_ALLOWLIST_DROP_PERCENT=${MAX_ALLOWLIST_DROP_PERCENT:-20}
 MIN_FINAL_BLOCK_DOMAINS=${MIN_FINAL_BLOCK_DOMAINS:-50000}
 MIN_FINAL_ALLOW_DOMAINS=${MIN_FINAL_ALLOW_DOMAINS:-100}
 
-node scripts/check-rule-drop.mjs "$BLOCK_OUT" "$BLOCK_CANDIDATE" "$MAX_BLOCKLIST_DROP_PERCENT" "$MIN_FINAL_BLOCK_DOMAINS" "blocklist"
+node scripts/check-rule-drop.mjs "$BLOCK_OUT" "$BLOCK_TMP" "$MAX_BLOCKLIST_DROP_PERCENT" "$MIN_FINAL_BLOCK_DOMAINS" "blocklist"
 node scripts/check-rule-drop.mjs "$ALLOW_OUT" "$ALLOW_CANDIDATE" "$MAX_ALLOWLIST_DROP_PERCENT" "$MIN_FINAL_ALLOW_DOMAINS" "allowlist"
+
+# The payload is sorted by LC_ALL=C and ends in a newline. Older readers skip
+# this comment. The gateway verifies the digest before using binary search.
+BLOCK_SHA256=$(sha256sum "$BLOCK_TMP" | cut -d ' ' -f 1)
+{
+  echo "# sorted-ascii-v1 $FINAL_BLOCK_COUNT $BLOCK_SHA256"
+  cat "$BLOCK_TMP"
+} > "$BLOCK_CANDIDATE"
 
 # Both candidate files are complete and validated; replace only now.
 mv -f "$ALLOW_CANDIDATE" "$ALLOW_OUT"
