@@ -19,10 +19,10 @@ A secure, high-performance DNS-over-HTTPS (DoH) proxy running on Cloudflare's gl
 
 *   **100% Free Usage**: Fully hosted on the Cloudflare Pages Free Tier with a limit of 100,000 requests per day. Given an average consumption of 200 – 4,000 requests per device daily, a single account can comfortably support 10 – 20 devices (or even 100 – 200 devices with casual usage).
 *   **Custom Domain Scaling**: Attach your own domain for a professional, short DNS endpoint. You can spread usage across multiple Cloudflare accounts to multiply your quota (100k per account) while keeping your custom domains.
-*   **Smart Adblocking**: Local filtering using professional lists (AdGuard, ABPVN, Bypass-VN, etc.), automatically updated **every hour**.
+*   **Smart Adblocking**: Local filtering using professional lists (AdGuard, hostsVN, HaGeZi, etc.), automatically updated **every hour**.
 *   **ECS Geo-Optimization (RFC 7871)**: Injects EDNS Client Subnet (IPv4 `/24`, IPv6 `/48`) to ensure CDNs (Akamai, CloudFront, Fastly, BunnyCDN, Gcore) resolve you to the nearest servers.
 *   **Sequential Failover Reliability**: 
-    *   **Primary/Fallback**: Tries Cloudflare Gateway primary endpoint first, with automatic failover to a backup endpoint if it fails.
+    *   **Primary/Fallback**: Tries primary DoH endpoint first, with automatic failover to a backup endpoint if it fails.
     *   **Geo-Bypass**: Automatically detects geo-blocked results (127.0.0.1) and re-resolves via **Quad9 DNS**.
 *   **Early Response Filtering**: Drops unnecessary query types (`ANY`, `AAAA`, `PTR`, `HTTPS`) at the edge to save resources and improve speed.
 *   **Private TLD Shield**: Prevents local/internal domain leaks (e.g., `.local`, `.lan`, router logins) by returning `NXDOMAIN` instantly.
@@ -48,19 +48,22 @@ A secure, high-performance DNS-over-HTTPS (DoH) proxy running on Cloudflare's gl
 
 ## ⚙️ Configuration (`functions/[[path]].js`)
 
-Detailed settings are managed at the top of the [functions/[[path]].js](functions/[[path]].js#L2-L30) file.
+Detailed settings are managed at the top of the [functions/[[path]].js](functions/%5B%5Bpath%5D%5D.js) file.
 
 ### Resolvers & Upstreams
-The parameters below are pre-configured with optimal defaults.
+Set `UPSTREAM_PRIMARY` and `UPSTREAM_FALLBACK` to your own HTTPS DoH URLs in the Pages project settings to use your Cloudflare Gateway policies. Store private location URLs as secrets, then redeploy. Both original Gateway locations are used by default.
 
-> [!IMPORTANT]
-> Only **Cloudflare Gateway** ensures the most accurate CDN resolution for services like Akamai. You can use the default upstreams provided, or create your own [DNS locations](https://dash.cloudflare.com/?to=/:account/one/networks/resolvers-proxies) within your Cloudflare account.
-
-| Constant | Default | Description |
-| :--- | :--- | :--- |
-| `UPSTREAM_PRIMARY` | Cloudflare Gateway | Main resolver URL. |
-| `UPSTREAM_FALLBACK` | Cloudflare Gateway | Backup resolver. |
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `UPSTREAM_PRIMARY` | `https://1dy4kc9lts.cloudflare-gateway.com/dns-query` | Primary Cloudflare Gateway location. |
+| `UPSTREAM_FALLBACK` | `https://hjuoeyobhf.cloudflare-gateway.com/dns-query` | Used when the primary fails. |
 | `UPSTREAM_GEO_BYPASS`| `dns.quad9.net` | Used when upstream returns loopback (127.0.0.1). |
+
+### Access and tokens
+
+By default, clients can use the public `/dns-query` endpoint. For private access, set a Pages secret named `DOH_ACCESS_TOKEN` to a long random URL-safe string and redeploy. Clients that support headers can send `Authorization: Bearer <token>`. For clients that only accept a URL, use `/dns-query/<token>`. Apple users can download the matching profile at `/apple/<token>`. The URL and profile contain the credential, so keep them out of shared logs and screenshots.
+
+The bundled GitHub Actions workflows use GitHub’s automatic token. Only the optional cron Worker needs a Cloudflare API token. Configure its `CF_API_TOKEN` secret with **Zone → DNS → Edit** for the intended zone. Set `CF_ZONE_ID`, `CF_RECORD_ID` (an existing CNAME) and `CNAME_TARGETS` (comma- or whitespace-separated hostnames) on that Worker.
 
 ### Edge Filtering (Optimization)
 | Constant | Default | Description |
@@ -81,8 +84,10 @@ Rules are located in the `rules/` folder. When you modify and commit these files
 Detailed rules:
 
 *   **`blocklists.txt`** / **`allowlists.txt`**: Automatically updated **every hour**.
-    *   **Logic**: Domains in `allowlists.txt` override `blocklists.txt`, ensuring they are never blocked even if flagged by a filter (prevents false positives).
-    *   **How to configure**: Edit the URLs in the `curl` command inside [update_lists.sh](update_lists.sh#L34-L43) to add or remove filtering sources.
+    *   **Logic**: Entries match the named domain and its subdomains at DNS label boundaries. An allow entry overrides a block for the same query. Private domains still return NXDOMAIN locally.
+    *   **Refresh failures**: The gateway keeps the last complete rule set and retries on the first query after one minute. A cold instance returns DNS SERVFAIL until the required lists load. Block, allow and private lists each need at least one entry when enabled.
+    *   Generated blocklists include a SHA-256 header for direct lookup in the sorted text. For a hand-maintained blocklist, remove the generated header. Plain lists can be in any order.
+    *   **How to configure**: Edit the URLs in the `curl` command inside [update_lists.sh](update_lists.sh) to add or remove filtering sources.
 *   **`private_tlds.txt`**: Add your custom local domains or router URLs here.
 *   **`redirect_rules.txt`**: Redirects domain A to domain B using a CNAME record. Perfect for forcing specific CDN results.
     *   **Format**: `source-domain target-domain`

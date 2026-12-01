@@ -48,95 +48,122 @@ let privateTlds = new Set();
 let redirectRules = new Map(); // domain → target domain
 let mullvadUpstreamDomains = new Set();
 let blocklistLastFetch = 0;
+let nextRefreshAt = 0;
 let blocklistPromise = null;
 let blocklistsFetched = false; // Track if lists have been fetched at least once
 
 // ==================== AD BLOCK ====================
-async function fetchList(url) {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return new Set();
-    const text = await res.text();
-    const domains = new Set();
-    for (const line of text.split('\n')) {
-      const d = line.trim();
-      if (d && !d.startsWith('#') && !d.startsWith('!')) domains.add(d);
-    }
-    return domains;
-  } catch { return new Set(); }
+async function readRuleFile(path, context) {
+  const request = new Request(new URL(path, context.request.url), {
+    signal: AbortSignal.timeout(15000)
+  });
+  const assets = context.env?.ASSETS;
+  const response = assets ? await assets.fetch(request) : await fetch(request);
+  if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
+    throw new Error(`Cannot load ${path} (HTTP ${response.status})`);
+  }
+  return response;
 }
 
-async function fetchRedirectRules(url) {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return new Map();
-    const text = await res.text();
-    const rules = new Map();
-    for (const line of text.split('\n')) {
-      const d = line.trim();
-      if (!d || d.startsWith('#') || d.startsWith('!')) continue;
-      const parts = d.split(/\s+/);
-      if (parts.length === 2) rules.set(parts[0].toLowerCase(), parts[1].toLowerCase());
+// Search complete lines in the generated, bytewise-sorted ASCII list. Keeping
+// the text intact avoids allocating one JS string and Set entry per domain.
+class SortedDomains {
+  constructor(text, size) {
+    this.text = text;
+    this.size = size;
+  }
+
+  has(domain) {
+    let low = 0;
+    let high = this.text.length;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      const start = middle === low ? low : this.text.lastIndexOf('\n', middle - 1) + 1;
+      const end = this.text.indexOf('\n', start);
+      const entry = this.text.slice(start, end);
+      if (entry === domain) return true;
+      if (entry < domain) low = end + 1;
+      else high = start;
     }
-    return rules;
-  } catch { return new Map(); }
+    return false;
+  }
 }
 
-async function refreshBlocklists(baseUrl) {
-  // Skip refresh if:
-  // 1. Already fetched at least once AND
-  // 2. Within refresh interval
-  if (blocklistsFetched && Date.now() - blocklistLastFetch < ALL_LISTS_REFRESH_INTERVAL) return;
-
-  if (blocklistPromise) return blocklistPromise;
-
-  blocklistPromise = (async () => {
-    try {
-      const bUrl = new URL(BLOCKLIST_URL, baseUrl).toString();
-      const aUrl = new URL(ALLOWLIST_URL, baseUrl).toString();
-      const pUrl = new URL(PRIVATE_TLD_URL, baseUrl).toString();
-      const rUrl = new URL(REDIRECT_RULES_URL, baseUrl).toString();
-      const mUrl = new URL(MULLVAD_UPSTREAM_URL, baseUrl).toString();
-
-      const [block, allow, privateList, redirRules, mullvadList] = await Promise.all([
-        AD_BLOCK_ENABLED ? fetchList(bUrl) : Promise.resolve(new Set()),
-        AD_BLOCK_ENABLED ? fetchList(aUrl) : Promise.resolve(new Set()),
-        BLOCK_PRIVATE_TLD ? fetchList(pUrl) : Promise.resolve(new Set()),
-        DNS_REDIRECT_ENABLED ? fetchRedirectRules(rUrl) : Promise.resolve(new Map()),
-        MULLVAD_UPSTREAM_ENABLED ? fetchList(mUrl) : Promise.resolve(new Set())
-      ]);
-
-      // Always update state, even if lists are empty (to prevent infinite re-fetch)
-      if (AD_BLOCK_ENABLED) { adBlocklist = block; adAllowlist = allow; }
-      if (BLOCK_PRIVATE_TLD) { privateTlds = privateList; }
-      if (DNS_REDIRECT_ENABLED) { redirectRules = redirRules; }
-      if (MULLVAD_UPSTREAM_ENABLED) { mullvadUpstreamDomains = mullvadList; }
-
-      blocklistLastFetch = Date.now();
-      blocklistsFetched = true; // Mark as fetched to prevent infinite re-fetch
-    } finally { blocklistPromise = null; }
-  })();
-
-  return blocklistPromise;
+async function fetchBlocklist(context) {
+  const response = await readRuleFile(BLOCKLIST_URL, context);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const decoder = new TextDecoder();
+  const newline = bytes.subarray(0, 128).indexOf(10);
+  if (newline !== -1 && bytes[0] === 35) {
+    const header = decoder.decode(bytes.subarray(0, newline));
+    if (header.startsWith('# sorted-ascii-v1 ')) {
+      const meta = /^# sorted-ascii-v1 ([1-9]\d*) ([a-f0-9]{64})$/.exec(header);
+      const payload = bytes.subarray(newline + 1);
+      if (!meta || !payload.length || payload.at(-1) !== 10) throw new Error('Invalid generated blocklist');
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+      const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+      if (hex !== meta[2]) throw new Error('Incomplete or modified generated blocklist');
+      return new SortedDomains(decoder.decode(payload), Number(meta[1]));
+    }
+  }
+  // Unmarked files, including older deployments, can be unordered.
+  return parseList(decoder.decode(bytes), BLOCKLIST_URL, true);
 }
 
-// Extract QTYPE from first question section
-function extractQtype(buf) {
+async function fetchList(path, context, required = false) {
+  const response = await readRuleFile(path, context);
+  return parseList(await response.text(), path, required);
+}
+
+function parseList(text, path, required) {
+  const domains = new Set();
+  for (const line of text.split('\n')) {
+    const domain = line.trim();
+    if (!domain || domain.startsWith('#') || domain.startsWith('!')) continue;
+    if (!/^[a-z0-9_.-]+$/i.test(domain)) throw new Error(`Invalid domain in ${path}`);
+    domains.add(domain.toLowerCase());
+  }
+  if (required && !domains.size) throw new Error(`Empty rule file: ${path}`);
+  return domains;
+}
+
+async function fetchRedirectRules(context) {
+  const response = await readRuleFile(REDIRECT_RULES_URL, context);
+  const text = await response.text();
+  const rules = new Map();
+  for (const line of text.split('\n')) {
+    const entry = line.trim();
+    if (!entry || entry.startsWith('#') || entry.startsWith('!')) continue;
+    const parts = entry.toLowerCase().split(/\s+/);
+    if (parts.length !== 2) throw new Error('Invalid redirect rule');
+    rules.set(parts[0], parts[1]);
+  }
+  return rules;
+}
+
+async function refreshBlocklists(context) {
   try {
-    const v = new Uint8Array(buf);
-    if (v.length < 12) return null;
-    const qd = (v[4] << 8) | v[5];
-    if (qd === 0) return null;
-    let off = 12;
-    while (off < v.length) {
-      const len = v[off];
-      if (len === 0) { off++; break; }
-      if ((len & 0xC0) === 0xC0) { off += 2; break; }
-      off += len + 1;
-    }
-    if (off + 2 > v.length) return null;
-    return (v[off] << 8) | v[off + 1];
-  } catch { return null; }
+    const [block, allow, privateList, redirects, dedicated] = await Promise.all([
+      AD_BLOCK_ENABLED && fetchBlocklist(context),
+      AD_BLOCK_ENABLED && fetchList(ALLOWLIST_URL, context, true),
+      BLOCK_PRIVATE_TLD && fetchList(PRIVATE_TLD_URL, context, true),
+      DNS_REDIRECT_ENABLED && fetchRedirectRules(context),
+      MULLVAD_UPSTREAM_ENABLED && fetchList(MULLVAD_UPSTREAM_URL, context)
+    ]);
+    // Publish a complete generation so allow and block rules always agree.
+    if (AD_BLOCK_ENABLED) { adBlocklist = block; adAllowlist = allow; }
+    if (BLOCK_PRIVATE_TLD) privateTlds = privateList;
+    if (DNS_REDIRECT_ENABLED) redirectRules = redirects;
+    if (MULLVAD_UPSTREAM_ENABLED) mullvadUpstreamDomains = dedicated;
+    blocklistsFetched = true;
+    blocklistLastFetch = Date.now();
+    nextRefreshAt = blocklistLastFetch + ALL_LISTS_REFRESH_INTERVAL;
+  } catch (error) {
+    nextRefreshAt = Date.now() + 60000;
+    console.warn('DNS rule refresh failed:', error.message);
+  } finally {
+    blocklistPromise = null;
+  }
 }
 
 // Build set of blocked query types from config
@@ -150,33 +177,28 @@ function getBlockedQtypes() {
 }
 const BLOCKED_QTYPES = getBlockedQtypes();
 
-// Parse all question domains
-function extractAllDomains(buf) {
-  const domains = [];
-  try {
-    const v = new Uint8Array(buf);
-    if (v.length < 12) return domains;
-    const qd = (v[4] << 8) | v[5];
-    if (qd === 0) return domains;
-    let off = 12;
-    for (let q = 0; q < qd; q++) {
-      const labels = [];
-      while (off < v.length) {
-        const len = v[off];
-        if (len === 0) { off++; break; }
-        if ((len & 0xC0) === 0xC0) { off += 2; break; }
-        off++;
-        if (off + len > v.length) return domains;
-        let label = '';
-        for (let i = 0; i < len; i++) label += String.fromCharCode(v[off + i]);
-        labels.push(label);
-        off += len;
-      }
-      off += 4; // QTYPE + QCLASS
-      if (labels.length > 0) domains.push(labels.join('.').toLowerCase());
+// A standard DNS query has one question. The first QNAME has no prior name to reference.
+function readQuestion(buffer) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length < 17 || bytes.length > 65535 || (bytes[2] & 0x80) ||
+      bytes[4] !== 0 || bytes[5] !== 1) return null;
+  const labels = [];
+  let offset = 12;
+  while (offset < bytes.length) {
+    const length = bytes[offset++];
+    if (offset - 12 + length > 255) return null;
+    if (length === 0) {
+      if (offset + 4 > bytes.length) return null;
+      return { domain: labels.join('.').toLowerCase(), type: bytes[offset] * 256 + bytes[offset + 1] };
     }
-  } catch { }
-  return domains;
+    if (length > 63 || offset + length > bytes.length) return null;
+    const label = String.fromCharCode(...bytes.subarray(offset, offset + length));
+    // Escape literal dots and non-printable octets in DNS presentation format.
+    labels.push(label.replace(/[.\\\x00-\x20\x7f-\xff]/g, char =>
+      '\\' + String(char.charCodeAt(0)).padStart(3, '0')));
+    offset += length;
+  }
+  return null;
 }
 
 function hasLoopbackInAnswer(buf) {
@@ -222,45 +244,14 @@ function hasLoopbackInAnswer(buf) {
   return false;
 }
 
-function isDomainBlocked(domain) {
-  if (!domain || adBlocklist.size === 0) return false;
-
-  // EXACT MATCH ONLY - Check allowlist first (priority)
-  if (adAllowlist.has(domain)) return false;
-
-  // EXACT MATCH ONLY - Check blocklist
-  if (adBlocklist.has(domain)) return true;
-
-  return false;
-}
-
-// Check if domain matches private TLD list (suffix match)
-function isDomainPrivate(domain) {
-  if (!domain || privateTlds.size === 0) return false;
-
-  // Exact match (e.g. query for "localhost" or "192.168.1.1")
-  if (privateTlds.has(domain)) return true;
-
-  // Suffix match: efficient with substring + indexOf
-  let pos = 0;
-  while ((pos = domain.indexOf('.', pos)) !== -1) {
-    if (privateTlds.has(domain.substring(pos + 1))) return true;
-    pos++; // Move past the dot
+function matchesSuffix(domain, entries) {
+  let start = 0;
+  while (true) {
+    if (entries.has(domain.slice(start))) return true;
+    const dot = domain.indexOf('.', start);
+    if (dot === -1) return false;
+    start = dot + 1;
   }
-
-  return false;
-}
-
-// Check if domain matches Mullvad upstream list (suffix match including subdomains)
-function isMullvadDomain(domain) {
-  if (!domain || mullvadUpstreamDomains.size === 0) return false;
-  if (mullvadUpstreamDomains.has(domain)) return true;
-  let pos = 0;
-  while ((pos = domain.indexOf('.', pos)) !== -1) {
-    if (mullvadUpstreamDomains.has(domain.substring(pos + 1))) return true;
-    pos++;
-  }
-  return false;
 }
 
 // Build NXDOMAIN response (RCODE=3) - Domain does not exist
@@ -677,14 +668,14 @@ async function forwardQuery(query, upstream) {
 
 // Resolve DNS query with fallback and geo-bypass logic
 // Returns SERVFAIL on upstream errors, NXDOMAIN for geo-blocked domains
-async function resolveQuery(query, clientIP) {
+async function resolveQuery(query, clientIP, env) {
   const processed = injectECS(query, clientIP);
   let result;
   try {
-    result = await forwardQuery(processed, UPSTREAM_PRIMARY);
+    result = await forwardQuery(processed, env.UPSTREAM_PRIMARY || UPSTREAM_PRIMARY);
   } catch {
     try {
-      result = await forwardQuery(processed, UPSTREAM_FALLBACK);
+      result = await forwardQuery(processed, env.UPSTREAM_FALLBACK || UPSTREAM_FALLBACK);
     } catch {
       // Both primary and fallback upstream failed
       return buildServfail(query);
@@ -709,22 +700,27 @@ async function resolveQuery(query, clientIP) {
 
 // ==================== HELPERS ====================
 // Ensure blocklists are loaded (await on first load, background refresh after)
-async function ensureBlocklistsLoaded(url, context) {
-  if (!blocklistsFetched) {
-    // First time: await to ensure lists are loaded
-    await refreshBlocklists(url);
-  } else if (context) {
-    // Already fetched: background refresh only
-    context.waitUntil(refreshBlocklists(url));
+async function ensureBlocklistsLoaded(context) {
+  if (Date.now() >= nextRefreshAt) {
+    blocklistPromise ??= refreshBlocklists(context);
+    if (blocklistsFetched) context.waitUntil(blocklistPromise);
+    else await blocklistPromise;
   }
+  return blocklistsFetched;
 }
 
 // ==================== HANDLERS ====================
 async function handleDNSQuery(request, context) {
   const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
-  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Accept' };
+  const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Accept, Authorization' };
 
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+  const token = context.env?.DOH_ACCESS_TOKEN;
+  if (token && !hasAccess(request, '/dns-query', token)) {
+    return new Response('Unauthorized', { status: 401, headers: { ...cors, 'WWW-Authenticate': 'Bearer', 'Cache-Control': 'no-store' } });
+  }
+  if (token) cors['Cache-Control'] = 'private, no-store';
 
   let query;
   if (request.method === 'POST') {
@@ -732,81 +728,82 @@ async function handleDNSQuery(request, context) {
   } else if (request.method === 'GET') {
     const dns = new URL(request.url).searchParams.get('dns');
     if (!dns) return new Response('Missing dns parameter', { status: 400, headers: cors });
-    const b64 = dns.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = b64 + '=='.slice(0, (4 - b64.length % 4) % 4);
-    query = Uint8Array.from(atob(padded), c => c.charCodeAt(0)).buffer;
+    if (dns.length > 87380 || !/^[A-Za-z0-9_-]+={0,2}$/.test(dns)) {
+      return new Response('Invalid dns parameter', { status: 400, headers: cors });
+    }
+    try {
+      query = Uint8Array.from(atob(dns.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer;
+    } catch {
+      return new Response('Invalid dns parameter', { status: 400, headers: cors });
+    }
   } else {
     return new Response('Method not allowed', { status: 405, headers: cors });
   }
 
-  // Block unwanted query types early to save upstream requests
-  if (BLOCKED_QTYPES.size > 0) {
-    const qtype = extractQtype(query);
-    if (qtype !== null && BLOCKED_QTYPES.has(qtype)) {
-      return new Response(buildNodata(query), {
-        headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked-Type': String(qtype) }
-      });
-    }
+  const question = readQuestion(query);
+  if (!question) return new Response('Invalid DNS question', { status: 400, headers: cors });
+  const { domain, type } = question;
+  if (BLOCKED_QTYPES.has(type)) {
+    return new Response(buildNodata(query), {
+      headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked-Type': String(type) }
+    });
   }
 
-  // Load data if any domain-based filter is enabled
   if (AD_BLOCK_ENABLED || BLOCK_PRIVATE_TLD || DNS_REDIRECT_ENABLED || MULLVAD_UPSTREAM_ENABLED) {
-    await ensureBlocklistsLoaded(request.url, context);
+    if (!await ensureBlocklistsLoaded(context)) {
+      return new Response(buildServfail(query), {
+        headers: { ...cors, 'Content-Type': 'application/dns-message', 'Cache-Control': 'no-store' }
+      });
+    }
 
-    // Parse domains once for both filters
-    const domains = extractAllDomains(query);
-    for (const domain of domains) {
-      if (!domain) continue;
+    // Private TLD check (NXDOMAIN)
+    if (BLOCK_PRIVATE_TLD && matchesSuffix(domain, privateTlds)) {
+      return new Response(buildNxdomain(query), {
+        headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked-Private': domain }
+      });
+    }
 
-      // Mullvad Dedicated Upstream
-      if (MULLVAD_UPSTREAM_ENABLED && isMullvadDomain(domain)) {
-        try {
-          const processed = injectECS(query, clientIP);
-          const data = await forwardQuery(processed, UPSTREAM_GEO_BYPASS);
-          return new Response(data, {
-            headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Upstream': 'Mullvad' }
-          });
-        } catch {
-          return new Response(buildServfail(query), {
-            headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Upstream': 'Mullvad-Failed' }
-          });
-        }
-      }
+    // Ad block check (NXDOMAIN)
+    if (AD_BLOCK_ENABLED && !matchesSuffix(domain, adAllowlist) && matchesSuffix(domain, adBlocklist)) {
+      return new Response(buildNxdomain(query), {
+        headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked': domain }
+      });
+    }
 
-      // Private TLD check (NXDOMAIN)
-      if (BLOCK_PRIVATE_TLD && isDomainPrivate(domain)) {
-        return new Response(buildNxdomain(query), {
-          headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked-Private': domain }
+    // Mullvad Dedicated Upstream
+    if (MULLVAD_UPSTREAM_ENABLED && matchesSuffix(domain, mullvadUpstreamDomains)) {
+      try {
+        const processed = injectECS(query, clientIP);
+        const data = await forwardQuery(processed, UPSTREAM_GEO_BYPASS);
+        return new Response(data, {
+          headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Upstream': 'Mullvad' }
+        });
+      } catch {
+        return new Response(buildServfail(query), {
+          headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Upstream': 'Mullvad-Failed' }
         });
       }
+    }
 
-      // Ad block check (NXDOMAIN)
-      if (AD_BLOCK_ENABLED && isDomainBlocked(domain)) {
-        return new Response(buildNxdomain(query), {
-          headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Blocked': domain }
+    // DNS redirect: rewrite QNAME, forward to upstream, rebuild response with CNAME + answers
+    if (DNS_REDIRECT_ENABLED && redirectRules.has(domain)) {
+      const targetDomain = redirectRules.get(domain);
+      try {
+        const rewritten = rewriteQname(query, targetDomain);
+        const upstreamData = await resolveQuery(rewritten, clientIP, context.env);
+        const redirected = buildRedirectResponse(query, upstreamData, domain, targetDomain);
+        return new Response(redirected, {
+          headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Redirected': `${domain} -> ${targetDomain}` }
         });
-      }
-
-      // DNS redirect: rewrite QNAME, forward to upstream, rebuild response with CNAME + answers
-      if (DNS_REDIRECT_ENABLED && redirectRules.has(domain)) {
-        const targetDomain = redirectRules.get(domain);
-        try {
-          const rewritten = rewriteQname(query, targetDomain);
-          const upstreamData = await resolveQuery(rewritten, clientIP);
-          const redirected = buildRedirectResponse(query, upstreamData, domain, targetDomain);
-          return new Response(redirected, {
-            headers: { ...cors, 'Content-Type': 'application/dns-message', 'X-Redirected': `${domain} -> ${targetDomain}` }
-          });
-        } catch {
-          // Redirect failed, fall through to normal resolution
-        }
+      } catch {
+        // Redirect failed, fall through to normal resolution
       }
     }
   }
 
   // Forward to upstream
   try {
-    const data = await resolveQuery(query, clientIP);
+    const data = await resolveQuery(query, clientIP, context.env);
     return new Response(data, {
       headers: { ...cors, 'Content-Type': 'application/dns-message' }
     });
@@ -816,18 +813,25 @@ async function handleDNSQuery(request, context) {
 }
 
 // ==================== ROUTING ====================
+function hasAccess(request, route, token) {
+  const path = new URL(request.url).pathname;
+  return path === route
+    ? request.headers.get('Authorization') === `Bearer ${token}`
+    : path === `${route}/${encodeURIComponent(token)}`;
+}
+
 async function handleRequest(request, context) {
   const path = new URL(request.url).pathname;
 
-  if (path === '/dns-query') return handleDNSQuery(request, context);
+  const token = context.env?.DOH_ACCESS_TOKEN;
+  if (path === '/dns-query' || (token && path.startsWith('/dns-query/'))) return handleDNSQuery(request, context);
 
   if (path === '/debug') {
     if (!DEBUG_ENABLED) return new Response('Not Found', { status: 404 });
     if (AD_BLOCK_ENABLED || BLOCK_PRIVATE_TLD || DNS_REDIRECT_ENABLED) {
-      await ensureBlocklistsLoaded(request.url, context);
+      await ensureBlocklistsLoaded(context);
     }
     return new Response(JSON.stringify({
-      upstreams: { primary: UPSTREAM_PRIMARY, fallback: UPSTREAM_FALLBACK, geoBypass: UPSTREAM_GEO_BYPASS },
       adBlock: { enabled: AD_BLOCK_ENABLED, blocklist: adBlocklist.size, allowlist: adAllowlist.size, lastFetch: blocklistLastFetch ? new Date(blocklistLastFetch).toISOString() : 'never' },
       ecs: { enabled: ECS_INJECTION_ENABLED, prefixV4: `/${ECS_PREFIX_V4}`, prefixV6: `/${ECS_PREFIX_V6}` },
       blockedTypes: { ANY: BLOCK_ANY, AAAA: BLOCK_AAAA, PTR: BLOCK_PTR, HTTPS: BLOCK_HTTPS },
@@ -837,9 +841,12 @@ async function handleRequest(request, context) {
     }, null, 2), { headers: { 'Content-Type': 'application/json' } });
   }
 
-  if (path === '/apple') {
+  if (path === '/apple' || (token && path.startsWith('/apple/'))) {
+    if (token && !hasAccess(request, '/apple', token)) {
+      return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store', 'WWW-Authenticate': 'Bearer' } });
+    }
     const host = new URL(request.url).hostname;
-    const dohUrl = `https://${host}/dns-query`;
+    const dohUrl = `https://${host}/dns-query${token ? '/' + encodeURIComponent(token) : ''}`;
     const uuid1 = crypto.randomUUID();
     const uuid2 = crypto.randomUUID();
     const uuid3 = crypto.randomUUID();
@@ -892,6 +899,8 @@ async function handleRequest(request, context) {
     return new Response(profile, {
       headers: {
         'Content-Type': 'application/x-apple-aspen-config',
+        'Cache-Control': 'private, no-store',
+        'Referrer-Policy': 'no-referrer',
         'Content-Disposition': `attachment; filename="${host}.mobileconfig"`
       }
     });

@@ -1,2 +1,11 @@
-# Local Domain 
-# https://raw.githubusercontent.com/Loyalsoldier/domain-list-custom/release/private.txt
+# Local namespaces and special-use names. Entries match whole DNS labels.
+localhost
+local
+localdomain
+lan
+internal
+home
+home.arpa
+invalid
+test
+onion

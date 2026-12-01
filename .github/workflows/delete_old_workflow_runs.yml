@@ -1,4 +1,4 @@
-name: Delete All Workflow Runs
+name: Delete old workflow runs
 
 on:
   workflow_dispatch:
@@ -20,5 +20,5 @@ jobs:
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
-          retain_days: 0
+          retain_days: 7
           keep_minimum_runs: 0
