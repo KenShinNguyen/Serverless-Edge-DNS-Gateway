@@ -9,7 +9,7 @@ Dịch vụ DNS-over-HTTPS (DoH) bảo mật, hiệu năng cao, chạy trên h�
 
 *   **Mức độ sử dụng miễn phí**: chạy hoàn toàn trên gói Free của Cloudflare Pages với hạn mức 100,000 requests mỗi ngày. Với mức tiêu thụ trung bình 200 – 4000 requests/thiết bị/ngày, bạn có thể sử dụng khoảng 10-20 thiết bị trên cùng một tài khoản (thậm chí 100-200 thiết bị nếu dùng thông thường)
 *   **Hỗ trợ Custom Domain**: Dễ dàng gắn tên miền riêng để có địa chỉ DNS ngắn gọn, chuyên nghiệp. Bạn có thể sử dụng nhiều tài khoản Cloudflare khác nhau để nhân bản hạn mức (x100k/tài khoản) mà vẫn dùng được tên miền tùy chỉnh.
-*   **Chặn quảng cáo thông minh**: Tự động lọc quảng cáo tại Edge bằng các danh sách chuyên nghiệp (AdGuard, hostsVN, HaGeZi...), được cập nhật tự động mỗi giờ.
+*   **Chặn quảng cáo thông minh**: Tự động lọc quảng cáo tại Edge bằng các danh sách chuyên nghiệp (AdGuard, hostsVN, HaGeZi...), được cập nhật tự động mỗi 6 giờ.
 *   **Tối ưu hóa vị trí địa lý (ECS - RFC 7871)**: Tự động chèn EDNS Client Subnet (IPv4 `/24`, IPv6 `/48`) để đảm bảo các CDN (như Akamai, CloudFront, Fastly, BunnyCDN, Gcore) điều hướng bạn đến máy chủ gần nhất.
 *   **Độ tin cậy cao với hệ thống dự phòng**: 
     *   **Primary/Fallback**: Tự động chuyển sang máy chủ DoH dự phòng nếu máy chủ chính gặp sự cố.
@@ -73,7 +73,7 @@ Các quy tắc nằm trong thư mục `rules/`. Khi bạn thực hiện thay đ�
 
 Các quy tắc chi tiết:
 
-*   **`blocklists.txt`** / **`allowlists.txt`**: Được cập nhật tự động mỗi giờ.
+*   **`blocklists.txt`** / **`allowlists.txt`**: Được cập nhật tự động mỗi 6 giờ.
     *   **Cơ chế**: Mỗi mục khớp cả tên miền và tên miền con theo ranh giới nhãn DNS. Nếu truy vấn khớp allowlist, quy tắc này được ưu tiên hơn blocklist. Miền nội bộ trả NXDOMAIN ngay tại gateway.
     *   **Khi tải lỗi**: Gateway giữ bộ quy tắc đã tải thành công và thử lại ở truy vấn đầu tiên sau một phút. Nếu chưa có bộ quy tắc nào, gateway trả DNS SERVFAIL. Mỗi danh sách chặn, cho phép và miền nội bộ cần ít nhất một mục khi bật.
     *   Blocklist tự sinh có dòng đầu chứa SHA-256 để gateway tra trực tiếp trên dữ liệu đã sắp xếp. Nếu tự sửa blocklist, hãy xóa dòng đầu do script sinh. Danh sách thuần có thể ghi theo thứ tự bất kỳ.
