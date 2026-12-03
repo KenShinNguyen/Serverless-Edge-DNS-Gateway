@@ -83,11 +83,12 @@ Rules are located in the `rules/` folder. When you modify and commit these files
 
 Detailed rules:
 
-*   **`blocklists.txt`** / **`allowlists.txt`**: Automatically updated **every 6 hours**.
+*   **`blocklists.txt`**: Automatically updated **every 6 hours**.
+*   **`allowlists.txt`**: Maintained by hand. The update script reads it (to remove those domains from the blocklist) and never overwrites it.
     *   **Logic**: Entries match the named domain and its subdomains at DNS label boundaries. An allow entry overrides a block for the same query. Private domains still return NXDOMAIN locally.
     *   **Refresh failures**: The gateway keeps the last complete rule set and retries on the first query after one minute. A cold instance returns DNS SERVFAIL until the required lists load. Block, allow and private lists each need at least one entry when enabled.
     *   Generated blocklists include a SHA-256 header for direct lookup in the sorted text. For a hand-maintained blocklist, remove the generated header. Plain lists can be in any order.
-    *   **How to configure**: Edit the URLs in the `curl` command inside [update_lists.sh](update_lists.sh) to add or remove filtering sources.
+    *   **How to configure**: Edit the URLs in the `curl` command inside [update_lists.sh](update_lists.sh) to add or remove blocking sources. To unblock a domain, edit `rules/allowlists.txt`.
 *   **`private_tlds.txt`**: Add your custom local domains or router URLs here.
 *   **`redirect_rules.txt`**: Redirects domain A to domain B using a CNAME record. Perfect for forcing specific CDN results.
     *   **Format**: `source-domain target-domain`

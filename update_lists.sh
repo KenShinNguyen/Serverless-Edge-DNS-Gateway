@@ -4,7 +4,8 @@ set -euo pipefail
 # Định nghĩa đường dẫn tương đối trong Github Workspace
 DIR="rules"
 BLOCK_OUT="./$DIR/blocklists.txt"
-ALLOW_OUT="./$DIR/allowlists.txt"
+# Allowlist do người dùng tự duy trì: script chỉ ĐỌC, không bao giờ ghi vào file này.
+ALLOW_FILE="./$DIR/allowlists.txt"
 
 # Tạo thư mục rules nếu chưa có
 mkdir -p "./$DIR"
@@ -14,11 +15,10 @@ BLOCK_TMP=$(mktemp)
 ALLOW_TMP=$(mktemp)
 STATS_FILE=$(mktemp)
 LAST_CURL_EXIT=$(mktemp)
-ALLOW_CANDIDATE=$(mktemp "$DIR/.allowlists.XXXXXX")
 BLOCK_CANDIDATE=$(mktemp "$DIR/.blocklists.XXXXXX")
 
 # Cleanup khi script exit (không gọi exit trong trap)
-trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_CURL_EXIT" "$ALLOW_CANDIDATE" "$BLOCK_CANDIDATE"' INT TERM EXIT
+trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_CURL_EXIT" "$BLOCK_CANDIDATE"' INT TERM EXIT
 
 # ============================================================================
 # Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains).
@@ -26,7 +26,7 @@ trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_C
 # KHÔNG xử lý tiền tố "@@" ở đây: trong cú pháp AdBlock, "@@||example.com^" là
 # rule NGOẠI LỆ ("đừng chặn example.com"). Nếu chỉ cắt bỏ "@@" rồi trộn chung,
 # mọi domain mà tác giả filter cố ý mở chặn sẽ bị đẩy ngược vào blocklist.
-# Việc tách @@ do extract_block_domains / extract_allow_domains đảm nhiệm.
+# extract_block_domains loại bỏ các rule @@ trước khi chuẩn hoá.
 # ============================================================================
 normalize_domains() {
   awk '{
@@ -66,14 +66,7 @@ extract_block_domains() {
   { grep -vE "^[[:space:]]*@@|$DNS_INCOMPATIBLE" || true; } | normalize_domains
 }
 
-# Từ một nguồn filter: lấy các domain ĐƯỢC MỞ CHẶN (chỉ rule ngoại lệ @@).
-extract_allow_domains() {
-  { grep '^[[:space:]]*@@' || true; } \
-    | { grep -vE "$DNS_INCOMPATIBLE" || true; } \
-    | sed 's/^[[:space:]]*@@//' | normalize_domains
-}
-
-# Nguồn allowlist thuần: chấp nhận cả domain trần lẫn rule @@.
+# Đọc allowlist cục bộ: chấp nhận cả domain trần lẫn rule @@.
 extract_any_domains() {
   { grep -vE "$DNS_INCOMPATIBLE" || true; } | sed 's/^[[:space:]]*@@//' | normalize_domains
 }
@@ -131,17 +124,25 @@ declare -a BLOCK_URLS=(
   "https://raw.githubusercontent.com/mullvad/dns-blocklists/main/output/doh/doh_privacy.txt"
 )
 
-# Khởi tạo file tmp và stats. ALLOW_TMP khởi tạo ngay tại đây (không phải ở
-# phần allowlist bên dưới) vì các rule ngoại lệ @@ thu được từ chính nguồn
-# blocklist sẽ được ghi dồn vào đó.
+# Kiểm tra allowlist cục bộ trước khi tải gì (gateway cần ít nhất một mục).
+if [ ! -f "$ALLOW_FILE" ]; then
+  echo "❌ Không tìm thấy $ALLOW_FILE" >&2
+  exit 1
+fi
+extract_any_domains < "$ALLOW_FILE" | LC_ALL=C sort -u > "$ALLOW_TMP"
+ALLOW_COUNT=$(wc -l < "$ALLOW_TMP")
+if [ "$ALLOW_COUNT" -eq 0 ]; then
+  echo "❌ $ALLOW_FILE không có domain hợp lệ nào" >&2
+  exit 1
+fi
+
+# Khởi tạo file tmp và stats.
 : > "$BLOCK_TMP"
-: > "$ALLOW_TMP"
 : > "$STATS_FILE"
 
 TOTAL_BLOCK_DOMAINS=0
 BLOCK_SUCCESS_COUNT=0
 BLOCK_FAILED_COUNT=0
-EXCEPTIONS_FOUND=0
 TOTAL_BLOCK_URLS=${#BLOCK_URLS[@]}
 
 # MIN_DOMAINS có thể override bằng biến môi trường
@@ -161,14 +162,7 @@ for url in "${BLOCK_URLS[@]}"; do
       rm -f "$DL_TMP"
       continue
     fi
-    # Rule ngoại lệ (@@) của chính nguồn này → allowlist, KHÔNG phải blocklist
-    exc_count=$(extract_allow_domains < "$DL_TMP" | tee -a "$ALLOW_TMP" | wc -l)
-    if [ "$exc_count" -gt 0 ]; then
-      echo "   ✅ Success: $domain_count domains (+$exc_count ngoại lệ → allowlist)" | tee -a "$STATS_FILE"
-    else
-      echo "   ✅ Success: $domain_count domains" | tee -a "$STATS_FILE"
-    fi
-    EXCEPTIONS_FOUND=$((EXCEPTIONS_FOUND + exc_count))
+    echo "   ✅ Success: $domain_count domains" | tee -a "$STATS_FILE"
     BLOCK_SUCCESS_COUNT=$((BLOCK_SUCCESS_COUNT + 1))
     TOTAL_BLOCK_DOMAINS=$((TOTAL_BLOCK_DOMAINS + domain_count))
   else
@@ -192,7 +186,7 @@ echo "────────────────────────�
 
 if [ "$BLOCK_FAILED_COUNT" -gt 0 ]; then
   echo ""
-  echo "❌ $BLOCK_FAILED_COUNT/$TOTAL_BLOCK_URLS nguồn chặn thất bại. Giữ nguyên hai danh sách." >&2
+  echo "❌ $BLOCK_FAILED_COUNT/$TOTAL_BLOCK_URLS nguồn chặn thất bại. Giữ nguyên blocklist hiện tại." >&2
   exit 1
 fi
 
@@ -207,8 +201,7 @@ fi
 echo ""
 echo "🧹 Removing duplicates and sorting blocklists..."
 # Use LC_ALL=C for consistent, faster sorting.
-# Ghi ra file tạm: blocklist chỉ được chốt sau khi có allowlist đầy đủ, để
-# còn trừ đi phần allowlist (xem bước "Chốt blocklist" ở cuối script).
+# Ghi ra file tạm: blocklist sẽ được trừ đi phần allowlist (xem bước "Chốt blocklist" ở cuối script).
 LC_ALL=C sort -u "$BLOCK_TMP" -o "$BLOCK_TMP.sorted"
 
 DEDUPED_BLOCK_COUNT=$(wc -l < "$BLOCK_TMP.sorted")
@@ -218,135 +211,27 @@ echo "📌 Sau khi khử trùng lặp: $DEDUPED_BLOCK_COUNT domain"
 if [ "$REMOVED" -gt 0 ]; then
   echo "🔄 Removed $REMOVED duplicates"
 fi
-if [ "$EXCEPTIONS_FOUND" -gt 0 ]; then
-  echo "🔓 Thu được $EXCEPTIONS_FOUND rule ngoại lệ (@@) từ nguồn blocklist → allowlist"
-fi
-
-# ============================================================================
-# Main - ALLOWLISTS (AdGuard)
-# ============================================================================
-echo ""
-echo "📥 Downloading and processing allowlists..."
-echo ""
-
-# Danh sách URLs allowlist từ AdGuard
-# Mọi URL dưới đây đã được kiểm chứng trả HTTP 200 và soi nội dung thật.
-# Bất kỳ nguồn nào lỗi hoặc không có domain đều dừng cập nhật.
-declare -a ALLOW_URLS=(
-  # AdGuard DNS filter — domain mà chính tác giả filter loại trừ (~1.100 + ~420)
-  "https://raw.githubusercontent.com/AdguardTeam/AdGuardSDNSFilter/master/Filters/exclusions.txt"
-  "https://raw.githubusercontent.com/AdguardTeam/AdGuardSDNSFilter/master/Filters/exceptions.txt"
-  # Ngân hàng & tài chính (~4.000) — có sẵn ngân hàng VN: vietcombank.com.vn,
-  # vietinbank.vn, bidv.vn, agribank.com.vn, tpb.vn, eximbank.com.vn...
-  # Cùng nguồn mà workflow CGPS lớp 2 đang dùng → allowlist 2 lớp nhất quán.
-  "https://raw.githubusercontent.com/AdguardTeam/HttpsExclusions/master/exclusions/banks.txt"
-  # Dịch vụ có dữ liệu nhạy cảm: xác thực, thanh toán, y tế (~180)
-  "https://raw.githubusercontent.com/AdguardTeam/HttpsExclusions/master/exclusions/sensitive.txt"
-)
-# CỐ Ý KHÔNG dùng:
-#   - hagezi .../whitelist/whitelist-onlydomains.txt (raw + jsdelivr): 404, đường
-#     dẫn không tồn tại trên branch main (đã dò 15 biến thể đường dẫn).
-#   - AdguardTeam/cname-trackers .../combined_whitelist.txt: 404, nguồn đã chết.
-#   - anudeepND/referral-sites.txt: whitelist cả doubleclick.net → mở chặn quảng cáo.
-#   - anudeepND/optional-list.txt: chứa acdn.adnxs.com (CDN quảng cáo).
-
-# KHÔNG reset ALLOW_TMP ở đây: nó đang giữ các rule ngoại lệ @@ thu được từ
-# nguồn blocklist bên trên. Chỉ reset bảng thống kê.
-: > "$STATS_FILE"
-
-TOTAL_ALLOW_DOMAINS=0
-ALLOW_SUCCESS_COUNT=0
-ALLOW_FAILED_COUNT=0
-TOTAL_ALLOW_URLS=${#ALLOW_URLS[@]}
-
-MIN_ALLOW_DOMAINS=${MIN_ALLOW_DOMAINS:-100}
-
-# Tải allowlist URLs
-for url in "${ALLOW_URLS[@]}"; do
-  echo "⏳ Fetching: $url"
-
-  DL_TMP=$(mktemp)
-  if download_list "$url" "$DL_TMP"; then
-    # Extract và đếm domains từ source này
-    domain_count=$(extract_any_domains < "$DL_TMP" | tee -a "$ALLOW_TMP" | wc -l)
-    if [ "$domain_count" -eq 0 ]; then
-      echo "   ❌ Không có domain từ $url" | tee -a "$STATS_FILE"
-      ALLOW_FAILED_COUNT=$((ALLOW_FAILED_COUNT + 1))
-      rm -f "$DL_TMP"
-      continue
-    fi
-    echo "   ✅ Success: $domain_count domains" | tee -a "$STATS_FILE"
-    ALLOW_SUCCESS_COUNT=$((ALLOW_SUCCESS_COUNT + 1))
-    TOTAL_ALLOW_DOMAINS=$((TOTAL_ALLOW_DOMAINS + domain_count))
-  else
-    curl_exit=$(cat "$LAST_CURL_EXIT" 2>/dev/null || echo "?")
-    echo "   ❌ Failed ($url, curl exit $curl_exit)" | tee -a "$STATS_FILE"
-    ALLOW_FAILED_COUNT=$((ALLOW_FAILED_COUNT + 1))
-  fi
-  rm -f "$DL_TMP"
-done
-
-echo ""
-echo "─────────────────────────────────────────"
-echo "📊 Allowlists Download Summary:"
-echo "─────────────────────────────────────────"
-cat "$STATS_FILE"
-echo "─────────────────────────────────────────"
-echo "✅ Success: $ALLOW_SUCCESS_COUNT URLs"
-echo "❌ Failed:  $ALLOW_FAILED_COUNT URLs"
-echo "📈 Total domains extracted: $TOTAL_ALLOW_DOMAINS"
-echo "─────────────────────────────────────────"
-
-if [ "$ALLOW_FAILED_COUNT" -gt 0 ]; then
-  echo ""
-  echo "❌ $ALLOW_FAILED_COUNT/$TOTAL_ALLOW_URLS nguồn cho phép thất bại. Giữ nguyên hai danh sách." >&2
-  exit 1
-fi
-
-if [ "$TOTAL_ALLOW_DOMAINS" -lt "$MIN_ALLOW_DOMAINS" ]; then
-  echo ""
-  echo "⚠️  ERROR: Chỉ trích xuất được $TOTAL_ALLOW_DOMAINS domain allowlist (< $MIN_ALLOW_DOMAINS)"
-  echo "   Có thể tất cả nguồn đều timeout/fail." >&2
-  exit 1
-fi
-
-echo ""
-echo "🧹 Removing duplicates and sorting allowlists..."
-LC_ALL=C sort -u "$ALLOW_TMP" -o "$ALLOW_CANDIDATE"
-
-FINAL_ALLOW_COUNT=$(wc -l < "$ALLOW_CANDIDATE")
-ALLOW_REMOVED=$((TOTAL_ALLOW_DOMAINS - FINAL_ALLOW_COUNT))
-
-echo "✅ Done! Allowlist saved to $ALLOW_OUT"
-echo "📌 Final count: $FINAL_ALLOW_COUNT unique domains"
-if [ "$ALLOW_REMOVED" -gt 0 ]; then
-  echo "🔄 Removed $ALLOW_REMOVED duplicates"
-fi
-
 # ============================================================================
 # Chốt blocklist: loại bỏ mọi domain có trong allowlist
 #
 # Edge function vốn đã ưu tiên allowlist khi tra cứu, nên bước này không đổi
 # hành vi lọc — nó chỉ khiến dữ liệu tự nhất quán (một domain không thể vừa
 # bị chặn vừa được mở) và giảm số phần tử phải nạp vào RAM của Worker.
-# Build both candidates first. Neither tracked file is replaced until all
-# minimum-count and percentage-drop guards pass.
+# The tracked blocklist is only replaced after the minimum-count and
+# percentage-drop guards pass.
 # ============================================================================
 echo ""
 echo "🧹 Loại bỏ domain nằm trong allowlist khỏi blocklist..."
-LC_ALL=C comm -23 "$BLOCK_TMP.sorted" "$ALLOW_CANDIDATE" > "$BLOCK_TMP"
+LC_ALL=C comm -23 "$BLOCK_TMP.sorted" "$ALLOW_TMP" > "$BLOCK_TMP"
 rm -f "$BLOCK_TMP.sorted"
 
 FINAL_BLOCK_COUNT=$(wc -l < "$BLOCK_TMP")
 OVERLAP=$((DEDUPED_BLOCK_COUNT - FINAL_BLOCK_COUNT))
 
 MAX_BLOCKLIST_DROP_PERCENT=${MAX_BLOCKLIST_DROP_PERCENT:-20}
-MAX_ALLOWLIST_DROP_PERCENT=${MAX_ALLOWLIST_DROP_PERCENT:-20}
 MIN_FINAL_BLOCK_DOMAINS=${MIN_FINAL_BLOCK_DOMAINS:-50000}
-MIN_FINAL_ALLOW_DOMAINS=${MIN_FINAL_ALLOW_DOMAINS:-100}
 
 node scripts/check-rule-drop.mjs "$BLOCK_OUT" "$BLOCK_TMP" "$MAX_BLOCKLIST_DROP_PERCENT" "$MIN_FINAL_BLOCK_DOMAINS" "blocklist"
-node scripts/check-rule-drop.mjs "$ALLOW_OUT" "$ALLOW_CANDIDATE" "$MAX_ALLOWLIST_DROP_PERCENT" "$MIN_FINAL_ALLOW_DOMAINS" "allowlist"
 
 # The payload is sorted by LC_ALL=C and ends in a newline. Older readers skip
 # this comment. The gateway verifies the digest before using binary search.
@@ -356,8 +241,7 @@ BLOCK_SHA256=$(sha256sum "$BLOCK_TMP" | cut -d ' ' -f 1)
   cat "$BLOCK_TMP"
 } > "$BLOCK_CANDIDATE"
 
-# Both candidate files are complete and validated; replace only now.
-mv -f "$ALLOW_CANDIDATE" "$ALLOW_OUT"
+# The candidate is complete and validated; replace only now.
 mv -f "$BLOCK_CANDIDATE" "$BLOCK_OUT"
 
 echo "✅ Done! Blocklist saved to $BLOCK_OUT"
@@ -374,5 +258,5 @@ echo "════════════════════════�
 echo "🎉 FINAL SUMMARY"
 echo "═════════════════════════════════════════"
 echo "Blocklists: $FINAL_BLOCK_COUNT unique domains"
-echo "Allowlists: $FINAL_ALLOW_COUNT unique domains"
+echo "Allowlists: $ALLOW_COUNT unique domains"
 echo "═════════════════════════════════════════"

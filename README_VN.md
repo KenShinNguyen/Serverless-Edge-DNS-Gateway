@@ -73,11 +73,12 @@ Các quy tắc nằm trong thư mục `rules/`. Khi bạn thực hiện thay đ�
 
 Các quy tắc chi tiết:
 
-*   **`blocklists.txt`** / **`allowlists.txt`**: Được cập nhật tự động mỗi 6 giờ.
+*   **`blocklists.txt`**: Được cập nhật tự động mỗi 6 giờ.
+*   **`allowlists.txt`**: Bạn tự chỉnh sửa. Script chỉ đọc file này (để loại các domain đó khỏi blocklist), không bao giờ ghi đè.
     *   **Cơ chế**: Mỗi mục khớp cả tên miền và tên miền con theo ranh giới nhãn DNS. Nếu truy vấn khớp allowlist, quy tắc này được ưu tiên hơn blocklist. Miền nội bộ trả NXDOMAIN ngay tại gateway.
     *   **Khi tải lỗi**: Gateway giữ bộ quy tắc đã tải thành công và thử lại ở truy vấn đầu tiên sau một phút. Nếu chưa có bộ quy tắc nào, gateway trả DNS SERVFAIL. Mỗi danh sách chặn, cho phép và miền nội bộ cần ít nhất một mục khi bật.
     *   Blocklist tự sinh có dòng đầu chứa SHA-256 để gateway tra trực tiếp trên dữ liệu đã sắp xếp. Nếu tự sửa blocklist, hãy xóa dòng đầu do script sinh. Danh sách thuần có thể ghi theo thứ tự bất kỳ.
-    *   **Cách cấu hình**: Thay đổi các URL trong lệnh `curl` bên trong file [update_lists.sh](update_lists.sh) để thêm hoặc bớt các nguồn chặn/mở chặn.
+    *   **Cách cấu hình**: Thay đổi các URL trong lệnh `curl` bên trong file [update_lists.sh](update_lists.sh) để thêm hoặc bớt các nguồn chặn. Muốn mở chặn một domain, sửa `rules/allowlists.txt`.
 *   **`private_tlds.txt`**: Thêm các domain nội bộ hoặc URL router của riêng bạn vào đây.
 *   **`redirect_rules.txt`**: Điều hướng domain bằng cơ chế CNAME Injection (Domain A -> CNAME -> Domain B). Giúp tùy chỉnh CDN chính xác theo ý muốn.
     *   **Định dạng**: `domain-nguon domain-dich`

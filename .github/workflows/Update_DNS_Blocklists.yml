@@ -24,6 +24,6 @@ jobs:
       - name: Commit and Push changes
         uses: stefanzweifel/git-auto-commit-action@v5
         with:
-          commit_message: "Auto-update: blocklists and allowlists"
+          commit_message: "Auto-update: blocklists"
           file_pattern: 'rules/*.txt'
           branch: ${{ github.ref }}
