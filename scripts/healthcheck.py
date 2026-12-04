@@ -22,7 +22,16 @@ def https_url(url):
 
 def pages_health(base, token):
     try:
-        return json.loads(request(base + "/health", token)[0])
+        try:
+            body = request(base + "/health", token)[0]
+        except HTTPError as error:
+            if error.code != 503 or error.headers.get_content_type() != "application/json":
+                raise
+            body = error.read(65536)
+        status = json.loads(body)
+        if not isinstance(status, dict):
+            raise ValueError("Pages /health returned an invalid JSON payload")
+        return status
     except json.JSONDecodeError:
         raise ValueError("Pages /health did not return JSON; check the production URL and deployment") from None
 
@@ -60,14 +69,27 @@ def gateway_endpoint():
 def gateway_configuration(base, token, *, required=True, expect_r2=False):
     direct = gateway_endpoint()
     status = pages_health(base, token)
+    if expect_r2:
+        ready = status.get("ready") is True
+        source = status.get("rules_source")
+        if source not in ("r2", "text", "embedded-fallback"):
+            source = "unknown"
+        upstream = status.get("gateway_upstream_configured") is True
+        enforced = status.get("gateway_required") is True
+        print(
+            f"Pages health: ready={str(ready).lower()}, rules_source={source}, "
+            f"gateway_required={str(enforced).lower()}, "
+            f"gateway_upstream_configured={str(upstream).lower()}",
+            flush=True,
+        )
+        if source == "text":
+            raise ValueError("Pages is using text rules; check the Production RULES_BUCKET binding")
+        if not upstream:
+            raise ValueError("Pages does not report a configured Gateway UPSTREAM_PRIMARY")
+        if not ready or source != "r2":
+            raise ValueError("Pages has not loaded a valid R2 rules snapshot")
     if status["gateway_required"] is not required:
         raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
-    if expect_r2:
-        ready = status.get("ready")
-        source = status.get("rules_source")
-        if ready is not True or source != "r2" or status.get("gateway_upstream_configured") is not True:
-            raise ValueError("Pages does not report a ready R2 snapshot and configured Gateway upstream")
-        print("Pages health: ready=true, rules_source=r2, gateway_required=true", flush=True)
     return direct
 
 
