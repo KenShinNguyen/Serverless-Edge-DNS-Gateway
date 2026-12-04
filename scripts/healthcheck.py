@@ -39,18 +39,19 @@ def edge(base, token):
     allowed(base + "/dns-query", token)
 
 
-def gateway_configuration(base, token):
+def gateway_configuration(base, token, *, required=True):
     direct = os.environ["GATEWAY_DOH_ENDPOINT"]
     parts = https_url(direct)
     if not parts.hostname.endswith(".cloudflare-gateway.com") or parts.path != "/dns-query":
         raise ValueError("Expected Gateway DNS location DoH URL")
-    if not json.loads(request(base + "/health", token)[0])["gateway_required"]:
-        raise ValueError("Edge is not in Gateway-required mode")
+    status = json.loads(request(base + "/health", token)[0])
+    if status["gateway_required"] is not required:
+        raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
     return direct
 
 
-def gateway(base, token):
-    direct = gateway_configuration(base, token)
+def gateway(base, token, *, required=True):
+    direct = gateway_configuration(base, token, required=required)
     domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
     for url, credential in [(direct, ""), (base + "/dns-query", token)]:
         allowed(url, credential)
@@ -67,7 +68,13 @@ def main():
         return 0
     https_url(base)
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
-    check = {"edge": edge, "gateway": gateway, "gateway-config": gateway_configuration}[mode]
+    check = {
+        "edge": edge,
+        "gateway": gateway,
+        "gateway-config": gateway_configuration,
+        "gateway-rollout": lambda url, auth: gateway(url, auth, required=False),
+        "gateway-rollout-config": lambda url, auth: gateway_configuration(url, auth, required=False),
+    }[mode]
     for attempt in range(1, 11):
         try:
             check(base, token)

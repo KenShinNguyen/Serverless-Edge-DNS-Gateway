@@ -9,6 +9,10 @@ on:
         description: Apply changes to Gateway
         type: boolean
         default: false
+      rollout:
+        description: Verify an initial rollout with GATEWAY_REQUIRED=false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APPLY_GATEWAY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.GATEWAY_AUTO_APPLY == 'true') }}
+      GATEWAY_CHECK_MODE: ${{ inputs.rollout && 'gateway-rollout' || 'gateway' }}
       GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
     steps:
       - uses: actions/checkout@v6
@@ -66,7 +71,8 @@ jobs:
           DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
         run: |
           test -n "$GATEWAY_CANARY_DOMAIN"
-          python3 scripts/healthcheck.py gateway-config
+          python3 scripts/healthcheck.py edge
+          python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE-config"
       - name: Synchronize lists and DNS policy
         if: env.APPLY_GATEWAY == 'true'
         working-directory: cgps
@@ -82,4 +88,4 @@ jobs:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
           DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
-        run: python3 scripts/healthcheck.py gateway
+        run: python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE"
