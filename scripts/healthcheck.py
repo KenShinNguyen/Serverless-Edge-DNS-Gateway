@@ -40,10 +40,13 @@ def pages_health(base, token):
         raise ValueError("Pages /health did not return JSON; check the production URL and deployment") from None
 
 
-def allowed(url, token):
+def allowed(url, token, route="Pages"):
     rcode, ips, headers = probe(url, "google.com", token)
     if rcode != 0 or not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips) or headers.get("X-Blocked"):
-        raise ValueError("Control domain did not return a public A record")
+        raise DeploymentConfigurationError(
+            f"{route} control google.com: DNS RCODE={rcode}, A records={len(ips)}, "
+            f"edge_blocked={bool(headers.get('X-Blocked'))}"
+        )
 
 
 def edge(base, token):
