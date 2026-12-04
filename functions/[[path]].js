@@ -1,3 +1,5 @@
+import r2Worker from '../src/index.ts';
+import { gatewayRequired, hasBearerToken, isGatewayLocation } from '../src/gateway-mode.ts';
 // ==================== CONFIG ====================
 // Upstreams are meant to be configured per-deployment via environment
 // variables (Cloudflare Pages > Settings > Environment variables):
@@ -75,7 +77,7 @@ function applyEnvConfig(env) {
   if (env.UPSTREAM_PRIMARY) UPSTREAM_PRIMARY = env.UPSTREAM_PRIMARY;
   if (env.UPSTREAM_FALLBACK) UPSTREAM_FALLBACK = env.UPSTREAM_FALLBACK;
   if (env.UPSTREAM_GEO_BYPASS) UPSTREAM_GEO_BYPASS = env.UPSTREAM_GEO_BYPASS;
-  if (env.DOH_TOKEN) DOH_TOKEN = env.DOH_TOKEN;
+  if (env.DOH_TOKEN || env.DOH_ACCESS_TOKEN) DOH_TOKEN = env.DOH_TOKEN || env.DOH_ACCESS_TOKEN;
   if (env.CORS_ORIGIN) CORS_ORIGIN = env.CORS_ORIGIN;
   if (env.DEBUG_ENABLED === 'true') DEBUG_ENABLED = true;
   envApplied = true;
@@ -787,9 +789,10 @@ function buildRedirectResponse(originalQuery, upstreamResponse, targetDomain) {
 
 
 // ==================== DNS FORWARDING ====================
-async function forwardQuery(query, upstream) {
+async function forwardQuery(query, upstream, gatewayOnly = false) {
   const res = await fetch(upstream, {
     method: 'POST',
+    redirect: gatewayOnly ? 'error' : 'follow',
     headers: { 'Content-Type': 'application/dns-message', 'Accept': 'application/dns-message' },
     body: query,
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT)
@@ -800,7 +803,20 @@ async function forwardQuery(query, upstream) {
 
 // Resolve DNS query with fallback and geo-bypass logic
 // Returns SERVFAIL on upstream errors, NXDOMAIN for geo-blocked domains
-async function resolveQuery(query, clientIP) {
+async function resolveQuery(query, clientIP, env) {
+  if (gatewayRequired(env)) {
+    if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
+    for (const location of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
+      if (!isGatewayLocation(location)) continue;
+      try {
+        return await forwardQuery(query, location, true);
+      } catch {
+        // Try only an explicitly configured Cloudflare Gateway fallback.
+      }
+    }
+    return buildServfail(query);
+  }
+
   const processed = injectECS(query, clientIP);
   let result;
   try {
@@ -901,7 +917,7 @@ async function handleDNSQuery(request, context) {
 
       // Mullvad Dedicated Upstream — send the original query without ECS:
       // Mullvad strips ECS anyway, so injecting it only leaks the client subnet
-      if (MULLVAD_UPSTREAM_ENABLED && isMullvadDomain(domain)) {
+      if (!gatewayRequired(context.env) && MULLVAD_UPSTREAM_ENABLED && isMullvadDomain(domain)) {
         try {
           const data = await forwardQuery(query, UPSTREAM_GEO_BYPASS);
           return new Response(data, {
@@ -929,11 +945,11 @@ async function handleDNSQuery(request, context) {
       }
 
       // DNS redirect: rewrite QNAME, forward to upstream, rebuild response with CNAME + answers
-      if (DNS_REDIRECT_ENABLED && redirectRules.has(domain)) {
+      if (!gatewayRequired(context.env) && DNS_REDIRECT_ENABLED && redirectRules.has(domain)) {
         const targetDomain = redirectRules.get(domain);
         try {
           const rewritten = rewriteQname(query, targetDomain);
-          const upstreamData = await resolveQuery(rewritten, clientIP);
+          const upstreamData = await resolveQuery(rewritten, clientIP, context.env);
           const redirected = buildRedirectResponse(query, upstreamData, targetDomain);
           return new Response(redirected, {
             headers: dnsHeaders(cors, redirected, { 'X-Redirected': `${domain} -> ${targetDomain}` })
@@ -947,7 +963,7 @@ async function handleDNSQuery(request, context) {
 
   // Forward to upstream
   try {
-    const data = await resolveQuery(query, clientIP);
+    const data = await resolveQuery(query, clientIP, context.env);
     return new Response(data, { headers: dnsHeaders(cors, data) });
   } catch {
     return new Response('Upstream error', { status: 502, headers: cors });
@@ -960,6 +976,33 @@ async function handleRequest(request, context) {
   const path = new URL(request.url).pathname;
   const segments = path.split('/').filter(Boolean);
   const route = segments[0] || '';
+
+  const bearerToken = context.env?.DOH_ACCESS_TOKEN || DOH_TOKEN;
+  const authorized = !bearerToken || hasBearerToken(request, bearerToken, tokenMatches);
+  if (path === '/health') {
+    const headers = { 'Cache-Control': 'no-store' };
+    if (!authorized) {
+      return new Response('Unauthorized', { status: 401, headers });
+    }
+    if (request.method !== 'GET') {
+      return new Response('Method Not Allowed', { status: 405, headers: { ...headers, Allow: 'GET' } });
+    }
+    await ensureBlocklistsLoaded(request.url, context);
+    const ready = adBlocklist.size > 0 &&
+      (!gatewayRequired(context.env) || isGatewayLocation(context.env?.UPSTREAM_PRIMARY));
+    const blocklistHash = null;
+    const rulesSource = 'text';
+    return Response.json({
+      ready,
+      blocklist_sha256: blocklistHash,
+      gateway_required: gatewayRequired(context.env),
+      gateway_upstream_configured: isGatewayLocation(context.env?.UPSTREAM_PRIMARY),
+      rules_source: rulesSource
+    }, { status: ready ? 200 : 503, headers });
+  }
+
+  // Keep path-token clients working and accept Bearer on the canonical DoH route.
+  if (path === '/dns-query' && bearerToken && authorized) return handleDNSQuery(request, context);
 
   // When DOH_TOKEN is set, every route must be /<route>/<token>.
   // Wrong or missing token → 404 (indistinguishable from unknown routes).
@@ -1054,6 +1097,9 @@ async function handleRequest(request, context) {
 }
 
 export async function onRequest(context) {
+  if (context.env?.RULES_BUCKET) {
+    return r2Worker.fetch(context.request, context.env, context);
+  }
   return handleRequest(context.request, context);
 }
 
