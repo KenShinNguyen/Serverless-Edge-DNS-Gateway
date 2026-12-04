@@ -13,6 +13,10 @@ from urllib.parse import urlsplit
 from doh_probe import probe, request
 
 
+class DeploymentConfigurationError(ValueError):
+    """A Pages setting that retrying the same deployment cannot change."""
+
+
 def https_url(url):
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
@@ -83,9 +87,9 @@ def gateway_configuration(base, token, *, required=True, expect_r2=False):
             flush=True,
         )
         if source == "text":
-            raise ValueError("Pages is using text rules; check the Production RULES_BUCKET binding")
+            raise DeploymentConfigurationError("Pages is using text rules; check the Production RULES_BUCKET binding")
         if not upstream:
-            raise ValueError("Pages does not report a configured Gateway UPSTREAM_PRIMARY")
+            raise DeploymentConfigurationError("Pages does not report a configured Gateway UPSTREAM_PRIMARY")
         if not ready or source != "r2":
             raise ValueError("Pages has not loaded a valid R2 rules snapshot")
     if status["gateway_required"] is not required:
@@ -148,6 +152,9 @@ def main():
             print(f"Attempt {attempt}: {mode}: {route} returned HTTP {error.code}", flush=True)
             if 300 <= error.code < 500 and error.code not in (404, 408, 429):
                 return 1
+        except DeploymentConfigurationError as error:
+            print(f"Configuration error: {error}", flush=True)
+            return 1
         except ValueError as error:
             print(f"Attempt {attempt}: {error}", flush=True)
         except (OSError, KeyError) as error:
