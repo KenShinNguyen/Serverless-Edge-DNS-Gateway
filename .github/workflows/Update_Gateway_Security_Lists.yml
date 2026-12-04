@@ -1,0 +1,85 @@
+name: Update Gateway Security Lists
+
+on:
+  schedule:
+    - cron: '19 3 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply changes to Gateway
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-gateway-lists
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      APPLY_GATEWAY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.GATEWAY_AUTO_APPLY == 'true') }}
+      GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: mrrfv/cloudflare-gateway-pihole-scripts
+          ref: 18401261accad360c51f08219efe39302d37d1a5
+          path: cgps
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: cgps/.node-version
+      - name: Install pinned CGPS dependencies
+        working-directory: cgps
+        run: npm ci --ignore-scripts
+      - name: Prepare Gateway lists
+        run: bash scripts/prepare_gateway.sh cgps
+      - name: Check final CGPS plan
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_LIST_ITEM_LIMIT: ${{ secrets.CLOUDFLARE_LIST_ITEM_LIMIT }}
+        run: |
+          count=$(wc -l < cgps/blocklist.txt)
+          plan=$(cd cgps && DRY_RUN=1 CLOUDFLARE_LIST_ITEM_LIMIT="$((count + 1))" node cf_list_create.js)
+          printf '%s\n' "$plan"
+          count=$(sed -n 's/^Number of blocked domains: //p' <<< "$plan")
+          if [[ "$APPLY_GATEWAY" == true ]]; then
+            python3 scripts/gateway_quota.py "$count" --live
+          else
+            python3 scripts/gateway_quota.py "$count"
+          fi
+          echo "CGPS_DOMAIN_COUNT=$count" >> "$GITHUB_ENV"
+      - name: Verify target configuration
+        if: env.APPLY_GATEWAY == 'true'
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+          GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+        run: |
+          test -n "$GATEWAY_CANARY_DOMAIN"
+          python3 scripts/healthcheck.py gateway-config
+      - name: Synchronize lists and DNS policy
+        if: env.APPLY_GATEWAY == 'true'
+        working-directory: cgps
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_LIST_ITEM_LIMIT: ${{ env.CGPS_DOMAIN_COUNT }}
+          BLOCK_PAGE_ENABLED: '0'
+        run: npm run cloudflare-create
+      - name: Verify Gateway DoH
+        if: env.APPLY_GATEWAY == 'true'
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+          GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+        run: python3 scripts/healthcheck.py gateway

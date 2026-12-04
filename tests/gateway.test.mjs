@@ -198,3 +198,21 @@ test('generated blocklist matches complete sorted lines and rejects an incomplet
   await Promise.all(f.pending);
   assert.equal(await rcode(await f.query(entries[0])), 3);
 });
+
+test('Gateway-required mode keeps dedicated domains on Gateway and fails closed', async t => {
+  const primary = 'https://test-location.cloudflare-gateway.com/dns-query';
+  const f = await fixture(t, {
+    GATEWAY_REQUIRED: 'true',
+    UPSTREAM_PRIMARY: primary,
+    UPSTREAM_FALLBACK: 'https://dns.google/dns-query'
+  });
+  assert.equal(await rcode(await f.query('www.github.com')), 0);
+  assert.deepEqual(f.upstreams, [primary]);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url);
+    throw new Error('Unavailable');
+  });
+  assert.equal(await rcode(await f.query('www.github.com')), 2);
+  assert.deepEqual(calls, [primary]);
+});

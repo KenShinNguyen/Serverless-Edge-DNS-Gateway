@@ -68,9 +68,10 @@ async function readRuleFile(path, context) {
 // Search complete lines in the generated, bytewise-sorted ASCII list. Keeping
 // the text intact avoids allocating one JS string and Set entry per domain.
 class SortedDomains {
-  constructor(text, size) {
+  constructor(text, size, digest) {
     this.text = text;
     this.size = size;
+    this.digest = digest;
   }
 
   has(domain) {
@@ -103,7 +104,7 @@ async function fetchBlocklist(context) {
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
       const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
       if (hex !== meta[2]) throw new Error('Incomplete or modified generated blocklist');
-      return new SortedDomains(decoder.decode(payload), Number(meta[1]));
+      return new SortedDomains(decoder.decode(payload), Number(meta[1]), meta[2]);
     }
   }
   // Unmarked files, including older deployments, can be unordered.
@@ -666,9 +667,37 @@ async function forwardQuery(query, upstream) {
   return await res.arrayBuffer();
 }
 
+function gatewayMode(env) {
+  return env.GATEWAY_REQUIRED === 'true';
+}
+
+function gatewayLocation(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && /^[a-z0-9-]+\.cloudflare-gateway\.com$/.test(url.hostname) &&
+      url.pathname === '/dns-query' && !url.port && !url.search && !url.hash &&
+      !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 // Resolve DNS query with fallback and geo-bypass logic
 // Returns SERVFAIL on upstream errors, NXDOMAIN for geo-blocked domains
 async function resolveQuery(query, clientIP, env) {
+  if (gatewayMode(env)) {
+    if (!gatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
+    for (const upstream of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
+      if (!gatewayLocation(upstream)) continue;
+      try {
+        return await forwardQuery(query, upstream);
+      } catch {
+        // Only a configured Gateway location may serve as the fallback.
+      }
+    }
+    return buildServfail(query);
+  }
+
   const processed = injectECS(query, clientIP);
   let result;
   try {
@@ -771,7 +800,7 @@ async function handleDNSQuery(request, context) {
     }
 
     // Mullvad Dedicated Upstream
-    if (MULLVAD_UPSTREAM_ENABLED && matchesSuffix(domain, mullvadUpstreamDomains)) {
+    if (!gatewayMode(context.env) && MULLVAD_UPSTREAM_ENABLED && matchesSuffix(domain, mullvadUpstreamDomains)) {
       try {
         const processed = injectECS(query, clientIP);
         const data = await forwardQuery(processed, UPSTREAM_GEO_BYPASS);
@@ -825,6 +854,21 @@ async function handleRequest(request, context) {
 
   const token = context.env?.DOH_ACCESS_TOKEN;
   if (path === '/dns-query' || (token && path.startsWith('/dns-query/'))) return handleDNSQuery(request, context);
+
+  if (path === '/health') {
+    if (token && !hasAccess(request, '/health', token)) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+    const ready = await ensureBlocklistsLoaded(context);
+    return Response.json({
+      ready,
+      blocklist_sha256: adBlocklist.digest ?? null,
+      gateway_required: gatewayMode(context.env)
+    }, {
+      status: ready ? 200 : 503,
+      headers: { 'Cache-Control': 'no-store' }
+    });
+  }
 
   if (path === '/debug') {
     if (!DEBUG_ENABLED) return new Response('Not Found', { status: 404 });

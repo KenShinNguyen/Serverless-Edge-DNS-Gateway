@@ -77,7 +77,7 @@ Các quy tắc chi tiết:
     *   **Cơ chế**: Mỗi mục khớp cả tên miền và tên miền con theo ranh giới nhãn DNS. Nếu truy vấn khớp allowlist, quy tắc này được ưu tiên hơn blocklist. Miền nội bộ trả NXDOMAIN ngay tại gateway.
     *   **Khi tải lỗi**: Gateway giữ bộ quy tắc đã tải thành công và thử lại ở truy vấn đầu tiên sau một phút. Nếu chưa có bộ quy tắc nào, gateway trả DNS SERVFAIL. Mỗi danh sách chặn, cho phép và miền nội bộ cần ít nhất một mục khi bật.
     *   Blocklist tự sinh có dòng đầu chứa SHA-256 để gateway tra trực tiếp trên dữ liệu đã sắp xếp. Nếu tự sửa blocklist, hãy xóa dòng đầu do script sinh. Danh sách thuần có thể ghi theo thứ tự bất kỳ.
-    *   **Cách cấu hình**: Thay đổi các URL trong lệnh `curl` bên trong file [update_lists.sh](update_lists.sh) để thêm hoặc bớt các nguồn chặn. Muốn mở chặn một domain, sửa `rules/custom_allowlists.txt`.
+    *   **Cách cấu hình**: Sửa nhóm tương ứng trong [rules/sources/](rules/sources/) để thêm hoặc bớt các nguồn chặn. Muốn mở chặn một domain, sửa `rules/custom_allowlists.txt`.
 *   **`private_tlds.txt`**: Thêm các domain nội bộ hoặc URL router của riêng bạn vào đây.
 *   **`redirect_rules.txt`**: Điều hướng domain bằng cơ chế CNAME Injection (Domain A -> CNAME -> Domain B). Giúp tùy chỉnh CDN chính xác theo ý muốn.
     *   **Định dạng**: `domain-nguon domain-dich`
@@ -112,3 +112,12 @@ Các quy tắc chi tiết:
 | `/apple` | Tạo file cấu hình `.mobileconfig` cho các thiết bị Apple. |
 
 ---
+
+
+## Đồng bộ Edge và Cloudflare Gateway
+
+- Sửa URL trong `rules/sources/*.txt` và chọn nhóm cho từng lớp trong `config.env`. Nguồn malware Việt Nam hiện dùng ở cả hai lớp. Edge giữ ngưỡng tối thiểu 50.000 domain và kiểm tra trần 25 MiB của Pages.
+- Giữ ngoại lệ cá nhân trong `rules/custom_allowlists.txt`. Edge gộp file này với nguồn nhóm allowlist vào `rules/allowlists.txt`. Gateway đọc trực tiếp cùng file cá nhân và cùng nhóm nguồn, bỏ mục xung đột với ngoại lệ. Chính sách Malware/Phishing độc lập trên Cloudflare có thứ tự và ngoại lệ riêng.
+- Workflow Gateway chạy preflight theo lịch. Muốn ghi thật, đặt `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` và `GATEWAY_DOH_ENDPOINT` trong Actions secrets. Đặt `HEALTHCHECK_ENDPOINT` là URL gốc Pages và `GATEWAY_CANARY_DOMAIN` là domain bạn quản lý, có bản ghi A công khai, nằm ngoài danh sách chặn Edge. Nếu dùng token, thêm Actions secret `DOH_ACCESS_TOKEN`.
+- Trong Pages, đặt `GATEWAY_REQUIRED=true` và `UPSTREAM_PRIMARY` là URL DoH của Gateway location. Chỉ đặt `UPSTREAM_FALLBACK` khi location phụ áp dụng cùng chính sách. Chạy workflow thủ công với `apply` trước khi đặt `GATEWAY_AUTO_APPLY=true`. Tắt lịch ghi ở fork CGPS nếu nó đang ghi chung tài khoản.
+- CGPS dùng 1.000 mục mỗi list. Preflight áp trần 100 list cho tài khoản, tính cả các list đã dùng. `CLOUDFLARE_LIST_ITEM_LIMIT` có thể dùng để hạ trần domain.

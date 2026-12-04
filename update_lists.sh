@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/lib.sh"
+cd "$REPO_ROOT"
 
 # Định nghĩa đường dẫn tương đối trong Github Workspace
 DIR="rules"
 BLOCK_OUT="./$DIR/blocklists.txt"
 # custom_allowlists.txt do người dùng tự sửa (script chỉ ĐỌC).
 # allowlists.txt là file sinh tự động = danh sách riêng + danh sách ngân hàng.
-CUSTOM_ALLOW_FILE="./$DIR/custom_allowlists.txt"
 ALLOW_OUT="./$DIR/allowlists.txt"
-BANKS_URL="https://raw.githubusercontent.com/AdguardTeam/HttpsExclusions/master/exclusions/banks.txt"
 
 # Tạo thư mục rules nếu chưa có
-mkdir -p "./$DIR"
+DOWNLOAD_CACHE=${DOWNLOAD_CACHE:-.cache/feeds}
+mkdir -p "$DIR" "$DOWNLOAD_CACHE"
 
 # Candidate files live beside their destinations so final mv operations are atomic.
 BLOCK_TMP=$(mktemp)
@@ -26,57 +27,6 @@ BLOCK_CANDIDATE=$(mktemp "$DIR/.blocklists.XXXXXX")
 trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_CURL_EXIT" "$BLOCK_CANDIDATE" "$BANKS_TMP" "$ALLOW_CANDIDATE"' INT TERM EXIT
 
 # ============================================================================
-# Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains).
-#
-# KHÔNG xử lý tiền tố "@@" ở đây: trong cú pháp AdBlock, "@@||example.com^" là
-# rule NGOẠI LỆ ("đừng chặn example.com"). Nếu chỉ cắt bỏ "@@" rồi trộn chung,
-# mọi domain mà tác giả filter cố ý mở chặn sẽ bị đẩy ngược vào blocklist.
-# extract_block_domains loại bỏ các rule @@ trước khi chuẩn hoá.
-# ============================================================================
-normalize_domains() {
-  awk '{
-    if (/^[[:space:]]*$/ || /^[!#]/) next
-    line = tolower($0)
-    sub(/^\|\|?/, "", line)
-    sub(/\^.*/, "", line)
-    sub(/[#!].*/, "", line)
-    sub(/\/.*/, "", line)
-    sub(/:.*/, "", line)
-    sub(/^[0-9.]+[[:space:]]+/, "", line)
-    gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-    if (line ~ /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/ && !seen[line]++) print line
-  }'
-}
-
-# Chỉ giữ những rule THỰC SỰ chặn cả domain — hợp lệ ở tầng DNS.
-#
-# normalize_domains cắt bỏ mọi thứ sau ^ # / :, nên nếu không lọc trước thì các
-# rule dưới đây đều bị rút gọn thành một domain trần và biến thành lệnh chặn
-# toàn bộ trang, dù ý nghĩa gốc hẹp hơn nhiều:
-#
-#   vnexpress.net##.box-quangcao       (ẩn phần tử)        → chặn cả vnexpress.net
-#   vnexpress.net#@#.banner            (ngoại lệ cosmetic) → chặn cả vnexpress.net
-#   ||vnexpress.net^$popup             (chỉ chặn popup)    → chặn cả vnexpress.net
-#   ||shopee.vn^$third-party           (chỉ khi bên thứ 3) → chặn cả shopee.vn
-#   ||ads.com^$script,domain=other.vn  (chỉ trên other.vn) → chặn cả ads.com
-#
-# List dành cho trình duyệt (ABPVN, AdGuard base) đầy rule kiểu này, nên bỏ qua
-# chúng là bắt buộc. Đánh đổi: vài domain quảng cáo chỉ được khai báo kèm
-# modifier sẽ lọt lưới — chấp nhận được, vì chặn nhầm một trang lớn gây hậu quả
-# nặng hơn nhiều so với sót một domain quảng cáo.
-DNS_INCOMPATIBLE='#[@?$%]?#|\$|^[[:space:]]*/'
-
-# Từ một nguồn filter: lấy các domain BỊ CHẶN (bỏ rule ngoại lệ @@ và rule hẹp).
-extract_block_domains() {
-  { grep -vE "^[[:space:]]*@@|$DNS_INCOMPATIBLE" || true; } | normalize_domains
-}
-
-# Đọc nguồn allowlist: chấp nhận cả domain trần lẫn rule @@.
-extract_any_domains() {
-  { grep -vE "$DNS_INCOMPATIBLE" || true; } | sed 's/^[[:space:]]*@@//' | normalize_domains
-}
-
-# ============================================================================
 # Download list từ một URL với retries
 # Ghi exit code vào $LAST_CURL_EXIT, mỗi lần thử ghi mới vào file đích
 # ============================================================================
@@ -86,11 +36,25 @@ download_list() {
   local max_retries=4
   local retry=0
   local exit_code=1
+  local key cached status
+  local -a conditional=()
+  key=$(printf '%s' "$url" | sha256sum | cut -d ' ' -f 1)
+  cached="$DOWNLOAD_CACHE/$key"
+  if [[ -s "$cached" && "$url" == https://* ]]; then
+    conditional=(-z "$cached")
+  fi
   local ua="Serverless-Edge-DNS-Gateway/1.0 (+https://github.com/KenShinNguyen/Serverless-Edge-DNS-Gateway)"
 
   while [ $retry -lt $max_retries ]; do
     # tăng timeout và giữ --compressed và -L (đã có -S in -fsSL)
-    if curl -fsSL --connect-timeout 30 --max-time 180 --compressed -A "$ua" -o "$output" "$url"; then
+    if status=$(curl -fsSL -R --connect-timeout 30 --max-time 180 --compressed         "${conditional[@]}" -A "$ua" -w '%{http_code}' -o "$output" -- "$url"); then
+      if [[ "$status" == 304 ]]; then
+        cp -p "$cached" "$output"
+        echo "   HTTP 304: dùng cache"
+      elif [[ -s "$output" ]]; then
+        cp -p "$output" "$cached.new"
+        mv -f "$cached.new" "$cached"
+      fi
       echo 0 > "$LAST_CURL_EXIT"
       return 0
     else
@@ -115,30 +79,22 @@ download_list() {
 echo "📥 Downloading and processing blocklists..."
 echo ""
 
-# Danh sách URLs blocklist (thêm/xóa URL tại đây). Có thể thêm mirror GitHub/raw.githubusercontent để dự phòng.
-declare -a BLOCK_URLS=(
-   "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
-  # hostsVN — hai nguồn Việt Nam duy nhất còn lại sau khi gỡ ABPVN.
-  # Đã kiểm chứng: cả hai ở định dạng hosts thuần, 0/5.738 dòng là rule cosmetic
-  # hoặc rule có modifier, nên chúng KHÔNG dính lỗi chặn nhầm cả trang mà ABPVN
-  # gây ra. threat/filter.txt còn là lớp chặn malware/phishing nhắm vào người
-  # dùng Việt mà các list quốc tế phủ không tốt.
-   "https://raw.githubusercontent.com/bigdargon/hostsVN/master/extensions/threat/filter.txt"
-  "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
-  "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/popupads-onlydomains.txt"
-  "https://raw.githubusercontent.com/mullvad/dns-blocklists/main/output/doh/doh_privacy.txt"
-)
+read -ra edge_groups <<< "$EDGE_GROUPS"
+read -ra allow_groups <<< "$ALLOW_GROUPS"
+block_urls=$(list_group_urls "${edge_groups[@]}")
+allow_urls=$(list_group_urls "${allow_groups[@]}")
+[[ -n "$block_urls" && -n "$allow_urls" ]]
+mapfile -t BLOCK_URLS <<< "$block_urls"
 
-# Tổng hợp allowlist: danh sách riêng + ngân hàng. Làm trước phần blocklist.
-if [ ! -f "$CUSTOM_ALLOW_FILE" ]; then
+if [[ ! -f "$CUSTOM_ALLOW_FILE" ]]; then
   echo "❌ Không tìm thấy $CUSTOM_ALLOW_FILE" >&2
   exit 1
 fi
-echo "📥 Fetching bank allowlist: $BANKS_URL"
-if ! download_list "$BANKS_URL" "$BANKS_TMP"; then
-  echo "❌ Không tải được danh sách ngân hàng. Giữ nguyên hai danh sách." >&2
-  exit 1
-fi
+while IFS= read -r url; do
+  download_list "$url" "$ALLOW_CANDIDATE"
+  cat "$ALLOW_CANDIDATE" >> "$BANKS_TMP"
+  printf '\n' >> "$BANKS_TMP"
+done <<< "$allow_urls"
 BANK_COUNT=$(extract_any_domains < "$BANKS_TMP" | wc -l)
 MIN_BANK_DOMAINS=${MIN_BANK_DOMAINS:-1000}
 if [ "$BANK_COUNT" -lt "$MIN_BANK_DOMAINS" ]; then
@@ -246,7 +202,7 @@ FINAL_BLOCK_COUNT=$(wc -l < "$BLOCK_TMP")
 OVERLAP=$((DEDUPED_BLOCK_COUNT - FINAL_BLOCK_COUNT))
 
 MAX_BLOCKLIST_DROP_PERCENT=${MAX_BLOCKLIST_DROP_PERCENT:-20}
-MIN_FINAL_BLOCK_DOMAINS=${MIN_FINAL_BLOCK_DOMAINS:-50000}
+MIN_FINAL_BLOCK_DOMAINS=${MIN_FINAL_BLOCK_DOMAINS:-$MIN_DOMAINS}
 
 node scripts/check-rule-drop.mjs "$BLOCK_OUT" "$BLOCK_TMP" "$MAX_BLOCKLIST_DROP_PERCENT" "$MIN_FINAL_BLOCK_DOMAINS" "blocklist"
 
@@ -257,6 +213,11 @@ BLOCK_SHA256=$(sha256sum "$BLOCK_TMP" | cut -d ' ' -f 1)
   echo "# sorted-ascii-v1 $FINAL_BLOCK_COUNT $BLOCK_SHA256"
   cat "$BLOCK_TMP"
 } > "$BLOCK_CANDIDATE"
+
+if (( $(wc -c < "$BLOCK_CANDIDATE") > MAX_PAGES_ASSET_BYTES )); then
+  echo "Blocklist exceeds the Cloudflare Pages 25 MiB asset limit." >&2
+  exit 1
+fi
 
 # Both candidates are ready; replace only now.
 mv -f "$ALLOW_CANDIDATE" "$ALLOW_OUT"

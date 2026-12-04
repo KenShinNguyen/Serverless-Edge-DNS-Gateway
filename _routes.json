@@ -1,5 +1,12 @@
 {
   "version": 1,
-  "include": ["/dns-query", "/dns-query/*", "/debug", "/apple", "/apple/*"],
+  "include": [
+    "/dns-query",
+    "/dns-query/*",
+    "/debug",
+    "/apple",
+    "/apple/*",
+    "/health"
+  ],
   "exclude": []
 }

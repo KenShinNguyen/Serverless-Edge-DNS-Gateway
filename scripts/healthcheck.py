@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Check the published Edge generation and the DNS policy on each route."""
+
+import ipaddress
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from urllib.parse import urlsplit
+
+from doh_probe import probe, request
+
+
+def https_url(url):
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("Expected an HTTPS endpoint without credentials, query or fragment")
+    return parts
+
+
+def allowed(url, token):
+    rcode, ips, headers = probe(url, "google.com", token)
+    if rcode != 0 or not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips) or headers.get("X-Blocked"):
+        raise ValueError("Control domain did not return a public A record")
+
+
+def edge(base, token):
+    with Path("rules/blocklists.txt").open() as file:
+        fields = file.readline(128).split()
+    if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
+        raise ValueError("Missing generated blocklist hash")
+    status = json.loads(request(base + "/health", token)[0])
+    if not status["ready"] or status["blocklist_sha256"] != fields[-1]:
+        raise ValueError("Pages is not serving the expected blocklist")
+    rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
+    if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
+        raise ValueError("Edge canary was not blocked")
+    allowed(base + "/dns-query", token)
+
+
+def gateway_configuration(base, token):
+    direct = os.environ["GATEWAY_DOH_ENDPOINT"]
+    parts = https_url(direct)
+    if not parts.hostname.endswith(".cloudflare-gateway.com") or parts.path != "/dns-query":
+        raise ValueError("Expected Gateway DNS location DoH URL")
+    if not json.loads(request(base + "/health", token)[0])["gateway_required"]:
+        raise ValueError("Edge is not in Gateway-required mode")
+    return direct
+
+
+def gateway(base, token):
+    direct = gateway_configuration(base, token)
+    domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
+    for url, credential in [(direct, ""), (base + "/dns-query", token)]:
+        allowed(url, credential)
+        rcode, ips, headers = probe(url, domain, credential)
+        if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
+            raise ValueError("Gateway canary did not return the policy block response")
+
+
+def main():
+    mode, = sys.argv[1:]
+    base = os.environ.get("HEALTHCHECK_ENDPOINT", "").rstrip("/")
+    if not base and mode == "edge":
+        print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
+        return 0
+    https_url(base)
+    token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
+    check = {"edge": edge, "gateway": gateway, "gateway-config": gateway_configuration}[mode]
+    for attempt in range(1, 11):
+        try:
+            check(base, token)
+            print(f"{mode} DoH health check passed")
+            return 0
+        except ValueError as error:
+            print(f"Attempt {attempt}: {error}")
+        except (OSError, KeyError) as error:
+            print(f"Attempt {attempt}: {type(error).__name__}")
+        if attempt < 10:
+            time.sleep(20)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

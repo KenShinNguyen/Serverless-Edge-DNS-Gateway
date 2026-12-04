@@ -87,7 +87,7 @@ Detailed rules:
     *   **Logic**: Entries match the named domain and its subdomains at DNS label boundaries. An allow entry overrides a block for the same query. Private domains still return NXDOMAIN locally.
     *   **Refresh failures**: The gateway keeps the last complete rule set and retries on the first query after one minute. A cold instance returns DNS SERVFAIL until the required lists load. Block, allow and private lists each need at least one entry when enabled.
     *   Generated blocklists include a SHA-256 header for direct lookup in the sorted text. For a hand-maintained blocklist, remove the generated header. Plain lists can be in any order.
-    *   **How to configure**: Edit the URLs in the `curl` command inside [update_lists.sh](update_lists.sh) to add or remove blocking sources. To unblock a domain, edit `rules/custom_allowlists.txt`.
+    *   **How to configure**: Edit the matching group in [rules/sources/](rules/sources/) to add or remove blocking sources. To unblock a domain, edit `rules/custom_allowlists.txt`.
 *   **`private_tlds.txt`**: Add your custom local domains or router URLs here.
 *   **`redirect_rules.txt`**: Redirects domain A to domain B using a CNAME record. Perfect for forcing specific CDN results.
     *   **Format**: `source-domain target-domain`
@@ -122,3 +122,12 @@ Detailed rules:
 | `/apple` | Generates a native Apple `.mobileconfig` profile for iOS/macOS. |
 
 ---
+
+
+## Edge and Cloudflare Gateway synchronization
+
+- Edit feed URLs in `rules/sources/*.txt` and layer assignments in `config.env`. Both layers currently use the Vietnamese malware feed. Edge enforces its 50,000-domain minimum and the 25 MiB Pages asset limit.
+- Keep personal exceptions in `rules/custom_allowlists.txt`. Edge combines them with the allowlist feed group into `rules/allowlists.txt`. Gateway reads the same personal file and feed group and removes conflicting entries from the managed list. Independent Cloudflare Malware/Phishing policies have their own ordering and exceptions.
+- Scheduled Gateway runs default to preflight. For writes, set Actions secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `GATEWAY_DOH_ENDPOINT`. Set the `HEALTHCHECK_ENDPOINT` variable to the Pages origin and `GATEWAY_CANARY_DOMAIN` to a domain you control with a public A record, outside the Edge blocklist. For authenticated Pages, set the Actions secret `DOH_ACCESS_TOKEN`.
+- Set `GATEWAY_REQUIRED=true` in Pages and point `UPSTREAM_PRIMARY` to the Gateway location. Use `UPSTREAM_FALLBACK` only for another Gateway location with the same policy. Dispatch the Gateway workflow with `apply` before setting `GATEWAY_AUTO_APPLY=true`. Disable any fork workflow writing to the same Gateway account.
+- CGPS chunks at 1,000 domains per list. Preflight budgets against 100 list slots, including existing lists. The optional `CLOUDFLARE_LIST_ITEM_LIMIT` can lower the domain ceiling.
