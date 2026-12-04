@@ -86,7 +86,15 @@ def main():
     if not base and mode == "edge":
         print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
         return 0
-    endpoint = https_url(base) if mode != "gateway-direct" else None
+    try:
+        endpoint = https_url(base) if mode != "gateway-direct" else None
+        if mode.startswith("gateway"):
+            gateway_endpoint()
+            if not mode.endswith("-config") and not os.environ.get("GATEWAY_CANARY_DOMAIN", "").strip():
+                raise ValueError("Missing Actions variable GATEWAY_CANARY_DOMAIN")
+    except ValueError as error:
+        print(f"Configuration error: {error}", file=sys.stderr)
+        return 1
     if endpoint and endpoint.path:
         raise ValueError("HEALTHCHECK_ENDPOINT must be the Pages origin, without a path")
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
