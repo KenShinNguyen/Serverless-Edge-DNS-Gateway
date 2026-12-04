@@ -14,6 +14,11 @@ on:
         type: boolean
         default: false
 
+      apply_without_pages_precheck:
+        description: Apply after quota checks even when Pages is not ready
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -64,7 +69,7 @@ jobs:
           fi
           echo "CGPS_DOMAIN_COUNT=$count" >> "$GITHUB_ENV"
       - name: Verify target configuration
-        if: env.APPLY_GATEWAY == 'true' || inputs.rollout
+        if: (env.APPLY_GATEWAY == 'true' || inputs.rollout) && !(inputs.apply && inputs.apply_without_pages_precheck)
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
@@ -76,6 +81,9 @@ jobs:
           fi
           python3 scripts/healthcheck.py edge
           python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE-config"
+      - name: Confirm rollout canary
+        if: env.APPLY_GATEWAY == 'true'
+        run: test -n "$GATEWAY_CANARY_DOMAIN" || { echo 'Missing Actions variable GATEWAY_CANARY_DOMAIN'; exit 1; }
       - name: Synchronize lists and DNS policy
         if: env.APPLY_GATEWAY == 'true'
         working-directory: cgps
@@ -85,8 +93,14 @@ jobs:
           CLOUDFLARE_LIST_ITEM_LIMIT: ${{ env.CGPS_DOMAIN_COUNT }}
           BLOCK_PAGE_ENABLED: '0'
         run: npm run cloudflare-create
+      - name: Verify direct Gateway DoH
+        id: direct_probe
+        if: env.APPLY_GATEWAY == 'true' && inputs.apply_without_pages_precheck
+        env:
+          GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
+        run: python3 scripts/healthcheck.py gateway-direct
       - name: Verify Gateway DoH
-        if: env.APPLY_GATEWAY == 'true'
+        if: env.APPLY_GATEWAY == 'true' && (success() || steps.direct_probe.conclusion == 'failure')
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}

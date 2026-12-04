@@ -47,11 +47,18 @@ def edge(base, token):
     allowed(base + "/dns-query", token)
 
 
-def gateway_configuration(base, token, *, required=True):
-    direct = os.environ["GATEWAY_DOH_ENDPOINT"]
+def gateway_endpoint():
+    direct = os.environ.get("GATEWAY_DOH_ENDPOINT", "")
+    if not direct:
+        raise ValueError("Missing Actions secret GATEWAY_DOH_ENDPOINT")
     parts = https_url(direct)
     if not parts.hostname.endswith(".cloudflare-gateway.com") or parts.path != "/dns-query":
         raise ValueError("Expected Gateway DNS location DoH URL")
+    return direct
+
+
+def gateway_configuration(base, token, *, required=True):
+    direct = gateway_endpoint()
     status = pages_health(base, token)
     if status["gateway_required"] is not required:
         raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
@@ -60,12 +67,17 @@ def gateway_configuration(base, token, *, required=True):
 
 def gateway(base, token, *, required=True):
     direct = gateway_configuration(base, token, required=required)
+    gateway_canary(direct, "")
+    gateway_canary(base + "/dns-query", token)
+
+
+def gateway_canary(url, token):
     domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
-    for url, credential in [(direct, ""), (base + "/dns-query", token)]:
-        allowed(url, credential)
-        rcode, ips, headers = probe(url, domain, credential)
-        if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
-            raise ValueError("Gateway canary did not return the policy block response")
+    allowed(url, token)
+    rcode, ips, headers = probe(url, domain, token)
+    if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
+        raise ValueError("Gateway canary did not return the policy block response")
+
 
 
 def main():
@@ -74,13 +86,14 @@ def main():
     if not base and mode == "edge":
         print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
         return 0
-    endpoint = https_url(base)
-    if endpoint.path:
+    endpoint = https_url(base) if mode != "gateway-direct" else None
+    if endpoint and endpoint.path:
         raise ValueError("HEALTHCHECK_ENDPOINT must be the Pages origin, without a path")
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
     check = {
         "edge": edge,
         "gateway": gateway,
+        "gateway-direct": lambda _url, _token: gateway_canary(gateway_endpoint(), ""),
         "gateway-config": gateway_configuration,
         "gateway-rollout": lambda url, auth: gateway(url, auth, required=False),
         "gateway-rollout-config": lambda url, auth: gateway_configuration(url, auth, required=False),
@@ -93,7 +106,7 @@ def main():
         except HTTPError as error:
             target = urlsplit(error.url)
             route = "Pages /health" if target.path == "/health" else (
-                "Pages /dns-query" if target.hostname == endpoint.hostname else "Gateway /dns-query"
+                "Pages /dns-query" if endpoint and target.hostname == endpoint.hostname else "Gateway /dns-query"
             )
             print(f"Attempt {attempt}: {mode}: {route} returned HTTP {error.code}", flush=True)
             if 300 <= error.code < 500 and error.code not in (404, 408, 429):
