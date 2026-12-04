@@ -51,10 +51,19 @@ def main():
     limit = min(positive_decimal(os.getenv("CLOUDFLARE_LIST_ITEM_LIMIT") or "100000"), 100000)
     needed = (count + ITEMS_PER_LIST - 1) // ITEMS_PER_LIST
     existing, managed = inventory() if "--live" in sys.argv[2:] else (0, 0)
-    slots = ACCOUNT_LIST_LIMIT - existing + managed
-    print(f"Gateway preflight: {count}/{limit} domains, {needed}/{slots} usable CGPS list slots")
-    if count > limit or slots < needed or existing > ACCOUNT_LIST_LIMIT:
-        sys.exit("Gateway list quota would be exceeded")
+    free = max(0, ACCOUNT_LIST_LIMIT - existing)
+    new_lists = max(0, needed - managed)
+    print(
+        f"Gateway preflight: {count}/{limit} domains; "
+        f"{existing} existing account lists ({managed} reusable CGPS lists); "
+        f"{needed} lists needed, {new_lists} new lists required, {free} new slots available",
+        flush=True,
+    )
+    if count > limit:
+        sys.exit(f"Gateway domain quota would be exceeded: {count} > {limit}")
+    if new_lists > free:
+        sys.exit(f"Gateway list quota would be exceeded: need {new_lists} new slots, have {free}")
+
 
 
 if __name__ == "__main__":
