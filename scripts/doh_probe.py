@@ -59,7 +59,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def request(url, token="", query=None):
-    headers = {}
+    headers = {"User-Agent": "Serverless-Edge-DNS-Gateway-Healthcheck/1.0"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if query:
