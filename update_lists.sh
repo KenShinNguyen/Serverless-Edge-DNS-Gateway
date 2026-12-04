@@ -4,8 +4,11 @@ set -euo pipefail
 # Định nghĩa đường dẫn tương đối trong Github Workspace
 DIR="rules"
 BLOCK_OUT="./$DIR/blocklists.txt"
-# Allowlist do người dùng tự duy trì: script chỉ ĐỌC, không bao giờ ghi vào file này.
-ALLOW_FILE="./$DIR/allowlists.txt"
+# custom_allowlists.txt do người dùng tự sửa (script chỉ ĐỌC).
+# allowlists.txt là file sinh tự động = danh sách riêng + danh sách ngân hàng.
+CUSTOM_ALLOW_FILE="./$DIR/custom_allowlists.txt"
+ALLOW_OUT="./$DIR/allowlists.txt"
+BANKS_URL="https://raw.githubusercontent.com/AdguardTeam/HttpsExclusions/master/exclusions/banks.txt"
 
 # Tạo thư mục rules nếu chưa có
 mkdir -p "./$DIR"
@@ -15,10 +18,12 @@ BLOCK_TMP=$(mktemp)
 ALLOW_TMP=$(mktemp)
 STATS_FILE=$(mktemp)
 LAST_CURL_EXIT=$(mktemp)
+BANKS_TMP=$(mktemp)
+ALLOW_CANDIDATE=$(mktemp "$DIR/.allowlists.XXXXXX")
 BLOCK_CANDIDATE=$(mktemp "$DIR/.blocklists.XXXXXX")
 
 # Cleanup khi script exit (không gọi exit trong trap)
-trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_CURL_EXIT" "$BLOCK_CANDIDATE"' INT TERM EXIT
+trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$LAST_CURL_EXIT" "$BLOCK_CANDIDATE" "$BANKS_TMP" "$ALLOW_CANDIDATE"' INT TERM EXIT
 
 # ============================================================================
 # Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains).
@@ -66,7 +71,7 @@ extract_block_domains() {
   { grep -vE "^[[:space:]]*@@|$DNS_INCOMPATIBLE" || true; } | normalize_domains
 }
 
-# Đọc allowlist cục bộ: chấp nhận cả domain trần lẫn rule @@.
+# Đọc nguồn allowlist: chấp nhận cả domain trần lẫn rule @@.
 extract_any_domains() {
   { grep -vE "$DNS_INCOMPATIBLE" || true; } | sed 's/^[[:space:]]*@@//' | normalize_domains
 }
@@ -124,17 +129,29 @@ declare -a BLOCK_URLS=(
   "https://raw.githubusercontent.com/mullvad/dns-blocklists/main/output/doh/doh_privacy.txt"
 )
 
-# Kiểm tra allowlist cục bộ trước khi tải gì (gateway cần ít nhất một mục).
-if [ ! -f "$ALLOW_FILE" ]; then
-  echo "❌ Không tìm thấy $ALLOW_FILE" >&2
+# Tổng hợp allowlist: danh sách riêng + ngân hàng. Làm trước phần blocklist.
+if [ ! -f "$CUSTOM_ALLOW_FILE" ]; then
+  echo "❌ Không tìm thấy $CUSTOM_ALLOW_FILE" >&2
   exit 1
 fi
-extract_any_domains < "$ALLOW_FILE" | LC_ALL=C sort -u > "$ALLOW_TMP"
+echo "📥 Fetching bank allowlist: $BANKS_URL"
+if ! download_list "$BANKS_URL" "$BANKS_TMP"; then
+  echo "❌ Không tải được danh sách ngân hàng. Giữ nguyên hai danh sách." >&2
+  exit 1
+fi
+BANK_COUNT=$(extract_any_domains < "$BANKS_TMP" | wc -l)
+MIN_BANK_DOMAINS=${MIN_BANK_DOMAINS:-1000}
+if [ "$BANK_COUNT" -lt "$MIN_BANK_DOMAINS" ]; then
+  echo "❌ Danh sách ngân hàng chỉ có $BANK_COUNT domain (< $MIN_BANK_DOMAINS)" >&2
+  exit 1
+fi
+{
+  extract_any_domains < "$CUSTOM_ALLOW_FILE"
+  extract_any_domains < "$BANKS_TMP"
+} | LC_ALL=C sort -u > "$ALLOW_TMP"
 ALLOW_COUNT=$(wc -l < "$ALLOW_TMP")
-if [ "$ALLOW_COUNT" -eq 0 ]; then
-  echo "❌ $ALLOW_FILE không có domain hợp lệ nào" >&2
-  exit 1
-fi
+cp "$ALLOW_TMP" "$ALLOW_CANDIDATE"
+chmod 644 "$ALLOW_CANDIDATE"
 
 # Khởi tạo file tmp và stats.
 : > "$BLOCK_TMP"
@@ -241,7 +258,8 @@ BLOCK_SHA256=$(sha256sum "$BLOCK_TMP" | cut -d ' ' -f 1)
   cat "$BLOCK_TMP"
 } > "$BLOCK_CANDIDATE"
 
-# The candidate is complete and validated; replace only now.
+# Both candidates are ready; replace only now.
+mv -f "$ALLOW_CANDIDATE" "$ALLOW_OUT"
 mv -f "$BLOCK_CANDIDATE" "$BLOCK_OUT"
 
 echo "✅ Done! Blocklist saved to $BLOCK_OUT"
