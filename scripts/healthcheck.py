@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from doh_probe import probe, request
@@ -17,6 +18,13 @@ def https_url(url):
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("Expected an HTTPS endpoint without credentials, query or fragment")
     return parts
+
+
+def pages_health(base, token):
+    try:
+        return json.loads(request(base + "/health", token)[0])
+    except json.JSONDecodeError:
+        raise ValueError("Pages /health did not return JSON; check the production URL and deployment") from None
 
 
 def allowed(url, token):
@@ -30,7 +38,7 @@ def edge(base, token):
         fields = file.readline(128).split()
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
-    status = json.loads(request(base + "/health", token)[0])
+    status = pages_health(base, token)
     if not status["ready"] or status["blocklist_sha256"] != fields[-1]:
         raise ValueError("Pages is not serving the expected blocklist")
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
@@ -44,7 +52,7 @@ def gateway_configuration(base, token, *, required=True):
     parts = https_url(direct)
     if not parts.hostname.endswith(".cloudflare-gateway.com") or parts.path != "/dns-query":
         raise ValueError("Expected Gateway DNS location DoH URL")
-    status = json.loads(request(base + "/health", token)[0])
+    status = pages_health(base, token)
     if status["gateway_required"] is not required:
         raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
     return direct
@@ -66,7 +74,9 @@ def main():
     if not base and mode == "edge":
         print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
         return 0
-    https_url(base)
+    endpoint = https_url(base)
+    if endpoint.path:
+        raise ValueError("HEALTHCHECK_ENDPOINT must be the Pages origin, without a path")
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
     check = {
         "edge": edge,
@@ -80,10 +90,18 @@ def main():
             check(base, token)
             print(f"{mode} DoH health check passed")
             return 0
+        except HTTPError as error:
+            target = urlsplit(error.url)
+            route = "Pages /health" if target.path == "/health" else (
+                "Pages /dns-query" if target.hostname == endpoint.hostname else "Gateway /dns-query"
+            )
+            print(f"Attempt {attempt}: {mode}: {route} returned HTTP {error.code}", flush=True)
+            if 300 <= error.code < 500 and error.code not in (404, 408, 429):
+                return 1
         except ValueError as error:
-            print(f"Attempt {attempt}: {error}")
+            print(f"Attempt {attempt}: {error}", flush=True)
         except (OSError, KeyError) as error:
-            print(f"Attempt {attempt}: {type(error).__name__}")
+            print(f"Attempt {attempt}: {type(error).__name__}", flush=True)
         if attempt < 10:
             time.sleep(20)
     return 1

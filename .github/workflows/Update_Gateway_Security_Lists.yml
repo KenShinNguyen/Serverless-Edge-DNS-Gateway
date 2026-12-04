@@ -64,13 +64,16 @@ jobs:
           fi
           echo "CGPS_DOMAIN_COUNT=$count" >> "$GITHUB_ENV"
       - name: Verify target configuration
-        if: env.APPLY_GATEWAY == 'true'
+        if: env.APPLY_GATEWAY == 'true' || inputs.rollout
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
           DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
         run: |
-          test -n "$GATEWAY_CANARY_DOMAIN"
+          test -n "$HEALTHCHECK_ENDPOINT" || { echo 'Missing Actions variable HEALTHCHECK_ENDPOINT'; exit 1; }
+          if [[ "$APPLY_GATEWAY" == true ]]; then
+            test -n "$GATEWAY_CANARY_DOMAIN" || { echo 'Missing Actions variable GATEWAY_CANARY_DOMAIN'; exit 1; }
+          fi
           python3 scripts/healthcheck.py edge
           python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE-config"
       - name: Synchronize lists and DNS policy
