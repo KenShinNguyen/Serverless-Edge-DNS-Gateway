@@ -57,16 +57,22 @@ def gateway_endpoint():
     return direct
 
 
-def gateway_configuration(base, token, *, required=True):
+def gateway_configuration(base, token, *, required=True, expect_r2=False):
     direct = gateway_endpoint()
     status = pages_health(base, token)
     if status["gateway_required"] is not required:
         raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
+    if expect_r2:
+        ready = status.get("ready")
+        source = status.get("rules_source")
+        if ready is not True or source != "r2" or status.get("gateway_upstream_configured") is not True:
+            raise ValueError("Pages does not report a ready R2 snapshot and configured Gateway upstream")
+        print("Pages health: ready=true, rules_source=r2, gateway_required=true", flush=True)
     return direct
 
 
-def gateway(base, token, *, required=True):
-    direct = gateway_configuration(base, token, required=required)
+def gateway(base, token, *, required=True, expect_r2=False):
+    direct = gateway_configuration(base, token, required=required, expect_r2=expect_r2)
     gateway_canary(direct, "")
     gateway_canary(base + "/dns-query", token)
 
@@ -101,6 +107,7 @@ def main():
     check = {
         "edge": edge,
         "gateway": gateway,
+        "gateway-r2": lambda url, auth: gateway(url, auth, expect_r2=True),
         "gateway-direct": lambda _url, _token: gateway_canary(gateway_endpoint(), ""),
         "gateway-config": gateway_configuration,
         "gateway-rollout": lambda url, auth: gateway(url, auth, required=False),

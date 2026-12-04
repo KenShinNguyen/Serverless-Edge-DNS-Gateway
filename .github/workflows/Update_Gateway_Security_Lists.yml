@@ -24,6 +24,11 @@ on:
         type: boolean
         default: false
 
+      verify_r2_pages:
+        description: Verify R2 and Gateway enforcement through production Pages without writing
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -33,7 +38,7 @@ concurrency:
 
 jobs:
   update:
-    if: github.ref == 'refs/heads/main' && !inputs.verify_only
+    if: github.ref == 'refs/heads/main' && !inputs.verify_only && !inputs.verify_r2_pages
     runs-on: ubuntu-latest
     env:
       APPLY_GATEWAY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.GATEWAY_AUTO_APPLY == 'true') }}
@@ -113,14 +118,23 @@ jobs:
         run: python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE"
 
   verify:
-    if: github.ref == 'refs/heads/main' && inputs.verify_only
+    if: github.ref == 'refs/heads/main' && (inputs.verify_only || inputs.verify_r2_pages)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Verify direct Gateway DoH without writing
+        if: inputs.verify_only && !inputs.verify_r2_pages
         env:
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
           GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
         run: python3 scripts/healthcheck.py gateway-direct
+      - name: Verify R2 production Pages and Gateway
+        if: inputs.verify_r2_pages
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+          GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
+          GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
+        run: python3 scripts/healthcheck.py gateway-r2
