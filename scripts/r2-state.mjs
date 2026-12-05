@@ -27,6 +27,7 @@ export function projectManifestFromHistory(history, revoked = [], publishedAt = 
   return {
     format: "EDNS-v1",
     sha256: head.sha256,
+    sourceSha256: head.sourceSha256 ?? null,
     key: head.key,
     stats: head.stats,
     rules: head.rules,
@@ -62,8 +63,10 @@ export function assertManifestInvariants(manifest, retentionLimit = 5) {
     historyShas.add(e.sha256);
   }
   const head = manifest.history[0];
-  for (const field of ["sha256", "key", "stats", "rules", "version", "generatedAt"]) {
-    if (manifest[field] !== head[field]) fail(`top-level ${field} does not match history[0]`);
+  // ?? null: sourceSha256 vắng mặt trên các manifest công bố trước khi trường
+  // này tồn tại, và "không có khoá" với "khoá bằng null" phải được coi là một.
+  for (const field of ["sha256", "sourceSha256", "key", "stats", "rules", "version", "generatedAt"]) {
+    if ((manifest[field] ?? null) !== (head[field] ?? null)) fail(`top-level ${field} does not match history[0]`);
   }
   const revoked = manifest.revoked ?? [];
   if (!Array.isArray(revoked) || revoked.length > REVOKED_LIMIT) fail(`revoked must contain at most ${REVOKED_LIMIT} entries`);

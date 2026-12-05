@@ -96,7 +96,23 @@ function evaluateForCanary(domain, effective) {
   }
 }
 
+// Hash của chính file nguồn, lấy từ dòng header "# sorted-ascii-v1 <n> <sha>"
+// do update_lists.sh sinh ra.
+//
+// Nó tồn tại để healthcheck trả lời được câu hỏi "production có đang phục vụ
+// đúng danh sách vừa build không". Hash của binary không trả lời được câu đó:
+// nó hash artifact đã biên dịch, còn cái ta vừa commit là file text — hai thứ
+// khác nhau, không bao giờ bằng nhau, nên phép so cũ luôn sai bất kể hệ thống
+// đúng hay hỏng.
+async function readSourceSha(path) {
+  const header = (await readFile(path, "utf8")).split(/\r?\n/, 1)[0];
+  const match = /^#\s+sorted-ascii-v1\s+\d+\s+([0-9a-f]{64})\s*$/.exec(header);
+  if (!match) throw new Error(`Missing sorted-ascii-v1 header in ${path}`);
+  return match[1];
+}
+
 async function main() {
+  const sourceSha256 = await readSourceSha(BLOCK_FILE);
   const block = new Set();
   const allow = new Set();
   await readRules(BLOCK_FILE, block);
@@ -130,6 +146,7 @@ async function main() {
   const stats = {
     format: "EDNS-v1",
     sha256,
+    sourceSha256,
     rules: rules.length,
     allowRules: [...effective.values()].filter((v) => v === "ALLOW").length,
     blockRules: [...effective.values()].filter((v) => v === "BLOCK").length,
@@ -148,6 +165,7 @@ async function main() {
     format: "EDNS-v1",
     version: sha256,
     sha256,
+    sourceSha256,
     key: `compiled/${fileName}`,
     object: fileName,
     stats: `stats-${sha256}.json`,

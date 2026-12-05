@@ -1093,6 +1093,10 @@ async function handleRequest(request, context) {
     return Response.json({
       ready,
       blocklist_sha256: blocklistHash,
+      // Hash của file nguồn đã build ra snapshot này. blocklist_sha256 ở trên
+      // là hash của binary, nên không so được với rules/blocklists.txt;
+      // healthcheck.py edge so với trường này.
+      source_sha256: bucket ? snapshot.sourceSha256 : null,
       gateway_required: gatewayRequired(context.env),
       gateway_upstream_configured: isGatewayLocation(context.env?.UPSTREAM_PRIMARY),
       rules_source: rulesSource
