@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Đường dẫn runtime tính theo thư mục của script, nhưng shellcheck -x lại giải
+# tương đối theo CWD (gốc repo), nên phải chỉ rõ vị trí thật cho nó:
+# shellcheck source=scripts/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 cd "$REPO_ROOT"
 output=$(realpath "${1:?CGPS checkout required}")
