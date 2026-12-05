@@ -841,6 +841,20 @@ function buildRedirectResponse(originalQuery, upstreamResponse, targetDomain) {
 
 
 // ==================== DNS FORWARDING ====================
+// Lần thất bại gần nhất của đường Gateway, phơi ra ở /debug. Chỉ giữ một bản
+// ghi: mục đích là chẩn đoán cấu hình, không phải nhật ký. Không chứa truy vấn
+// của người dùng, và location luôn được che bằng maskUpstream.
+let lastGatewayFailure = null;
+
+function recordGatewayFailure(location, error) {
+  lastGatewayFailure = {
+    location: maskUpstream(location),
+    error: error instanceof Error ? error.message : String(error),
+    name: error instanceof Error ? error.name : 'unknown',
+    at: new Date().toISOString()
+  };
+}
+
 async function forwardQuery(query, upstream, gatewayOnly = false) {
   const res = await fetch(upstream, {
     method: 'POST',
@@ -875,8 +889,13 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
       if (!isGatewayLocation(location)) continue;
       try {
         return await forwardQuery(query, location, true);
-      } catch {
-        // Try only an explicitly configured Cloudflare Gateway fallback.
+      } catch (error) {
+        // Chỉ thử fallback Gateway được khai báo tường minh. Nhưng ghi lại lý do
+        // thất bại: nuốt lỗi ở đây khiến mọi sự cố upstream trông giống nhau
+        // (SERVFAIL trần), và một con HTTP 403 từ Gateway với một lỗi mạng dẫn
+        // tới hai hướng xử lý hoàn toàn khác nhau. Chỉ lưu thông điệp lỗi và
+        // location đã che, không bao giờ lưu nội dung truy vấn.
+        recordGatewayFailure(location, error);
       }
     }
     return buildServfail(query);
@@ -1112,6 +1131,7 @@ async function handleRequest(request, context) {
         ecsFallback: maskUpstream(UPSTREAM_ECS_FALLBACK),
         geoBypass: maskUpstream(UPSTREAM_GEO_BYPASS)
       },
+      gatewayFailure: lastGatewayFailure,
       adBlock: { enabled: AD_BLOCK_ENABLED, blocklist: adBlocklist.size, allowlist: adAllowlist.size, lastFetch: blocklistLastFetch ? new Date(blocklistLastFetch).toISOString() : 'never' },
       ecs: {
         enabled: ECS_INJECTION_ENABLED,
