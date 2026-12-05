@@ -41,12 +41,15 @@ Dịch vụ DNS-over-HTTPS (DoH) bảo mật, hiệu năng cao, chạy trên h�
 Các cài đặt chi tiết nằm ở phần đầu của file [functions/[[path]].js](functions/%5B%5Bpath%5D%5D.js).
 
 ### Hệ thống phân giải (Resolvers)
-Để áp dụng chính sách Cloudflare Gateway của bạn, đặt `UPSTREAM_PRIMARY` và `UPSTREAM_FALLBACK` thành URL DoH HTTPS của hai DNS location trong phần cấu hình dự án Pages. Lưu URL riêng dưới dạng Secret rồi triển khai lại. Mặc định gateway dùng hai DNS location gốc của repo.
+Để áp dụng chính sách Cloudflare Gateway của bạn, đặt `UPSTREAM_PRIMARY` và `UPSTREAM_FALLBACK` thành URL DoH HTTPS của hai DNS location trong phần cấu hình dự án Pages. Lưu URL riêng dưới dạng Secret rồi triển khai lại. Giá trị mặc định là resolver công cộng, nên một bản fork mới vẫn phân giải được ngay trước khi bạn cấu hình gì.
+
+> [!WARNING]
+> **Tuyệt đối không commit URL DNS location cá nhân vào repo này.** Repo là public, nên mọi bản fork sẽ thừa hưởng upstream hardcode và đẩy DNS *của họ* qua tài khoản Zero Trust *của bạn*, đồng thời nằm trong log Gateway của bạn. Nếu URL lỡ lọt vào git history, hãy xoay vòng: tạo DNS location mới, cập nhật biến trong Pages, rồi xoá location cũ.
 
 | Biến | Giá trị mặc định | Mục đích |
 | --- | --- | --- |
-| `UPSTREAM_PRIMARY` | `https://1dy4kc9lts.cloudflare-gateway.com/dns-query` | Cloudflare Gateway chính. |
-| `UPSTREAM_FALLBACK` | `https://hjuoeyobhf.cloudflare-gateway.com/dns-query` | Dùng khi máy chủ chính gặp lỗi. |
+| `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | Resolver chính. Đặt thành DNS location của bạn để áp dụng chính sách Gateway. |
+| `UPSTREAM_FALLBACK` | `https://dns.google/dns-query` | Dùng khi máy chủ chính lỗi; khác nhà cung cấp nên failover mới có ý nghĩa. |
 | `UPSTREAM_GEO_BYPASS`| `dns.quad9.net` | Dùng khi máy chủ chính trả về loopback (127.0.0.1). |
 
 ### Quyền truy cập và token

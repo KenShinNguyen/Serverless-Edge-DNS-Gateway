@@ -1,6 +1,19 @@
 // ==================== CONFIG ====================
-const UPSTREAM_PRIMARY = 'https://1dy4kc9lts.cloudflare-gateway.com/dns-query';
-const UPSTREAM_FALLBACK = 'https://hjuoeyobhf.cloudflare-gateway.com/dns-query';
+// NEVER commit a personal Cloudflare Gateway location here. This repository is
+// public: a hardcoded Gateway URL is inherited by everyone who forks it, so
+// their DNS traffic is routed through — and logged against — the owner's Zero
+// Trust account. Point UPSTREAM_PRIMARY / UPSTREAM_FALLBACK at your own
+// locations through the Pages environment variables instead (store them as
+// secrets), then redeploy. The defaults below are public resolvers so a fresh
+// fork resolves correctly out of the box, and two different providers so the
+// failover below is a real failover.
+//
+// Gateway-required mode (GATEWAY_REQUIRED=true) ignores these defaults
+// entirely: it serves only from env.UPSTREAM_PRIMARY / env.UPSTREAM_FALLBACK
+// and fails closed, so an unset variable there means SERVFAIL, not a silent
+// downgrade to a public resolver.
+const UPSTREAM_PRIMARY = 'https://cloudflare-dns.com/dns-query';
+const UPSTREAM_FALLBACK = 'https://dns.google/dns-query';
 const UPSTREAM_GEO_BYPASS = 'https://dns.quad9.net/dns-query'; // Re-resolve without ECS when geo-block returns loopback
 const UPSTREAM_TIMEOUT = 5000;
 
