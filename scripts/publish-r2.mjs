@@ -106,6 +106,26 @@ function requiredEnv(name) {
   return value;
 }
 
+// Mọi client R2 phải đi qua đây.
+//
+// putObject() gửi ContentMD5 làm chốt toàn vẹn end-to-end. AWS SDK v3 bản mới
+// mặc định requestChecksumCalculation: "WHEN_SUPPORTED", tức là nó tự thêm một
+// checksum CRC32 vào mỗi PutObject. R2 từ chối hai checksum trong cùng một
+// request: "InvalidRequest: You can only specify one non-default checksum at a
+// time" — upload chết ngay object đầu tiên. Đặt WHEN_REQUIRED để SDK không tự
+// thêm gì, giữ lại ContentMD5 do chính script tính.
+function createR2Client() {
+  return new S3Client({
+    region: "auto",
+    endpoint: requiredEnv("R2_ENDPOINT"),
+    credentials: {
+      accessKeyId: requiredEnv("R2_ACCESS_KEY_ID"),
+      secretAccessKey: requiredEnv("R2_SECRET_ACCESS_KEY"),
+    },
+    requestChecksumCalculation: "WHEN_REQUIRED",
+  });
+}
+
 function validateSha(sha) {
   if (!SHA_RE.test(sha)) throw new Error(`Invalid SHA-256: ${sha}`);
 }
@@ -291,10 +311,7 @@ async function main() {
     const reasonIndex = process.argv.indexOf("--reason");
     const reason = reasonIndex >= 0 ? process.argv[reasonIndex + 1] : undefined;
     if (reason === undefined || !String(reason).trim()) throw new Error("--reason must be a non-empty string");
-    const endpoint = requiredEnv("R2_ENDPOINT");
-    const accessKeyId = requiredEnv("R2_ACCESS_KEY_ID");
-    const secretAccessKey = requiredEnv("R2_SECRET_ACCESS_KEY");
-    const s3 = new S3Client({ region: "auto", endpoint, credentials: { accessKeyId, secretAccessKey } });
+    const s3 = createR2Client();
     await rollbackSnapshot(s3, bucket, { targetSha, reason, retentionLimit });
     return;
   }
@@ -302,10 +319,7 @@ async function main() {
   if (process.argv[2] === "--unrevoke") {
     const sha = process.argv[3];
     if (!sha) throw new Error("--unrevoke requires a SHA-256");
-    const endpoint = requiredEnv("R2_ENDPOINT");
-    const accessKeyId = requiredEnv("R2_ACCESS_KEY_ID");
-    const secretAccessKey = requiredEnv("R2_SECRET_ACCESS_KEY");
-    const s3 = new S3Client({ region: "auto", endpoint, credentials: { accessKeyId, secretAccessKey } });
+    const s3 = createR2Client();
     await unrevokeSha(s3, bucket, sha, retentionLimit);
     return;
   }
@@ -360,15 +374,7 @@ async function main() {
     return;
   }
 
-  const endpoint = requiredEnv("R2_ENDPOINT");
-  const accessKeyId = requiredEnv("R2_ACCESS_KEY_ID");
-  const secretAccessKey = requiredEnv("R2_SECRET_ACCESS_KEY");
-
-  const s3 = new S3Client({
-    region: "auto",
-    endpoint,
-    credentials: { accessKeyId, secretAccessKey },
-  });
+  const s3 = createR2Client();
 
   const current = await readCurrentManifest(s3, bucket);
   if (current) assertManifestInvariants(current, retentionLimit);
