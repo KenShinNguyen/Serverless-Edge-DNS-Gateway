@@ -34,7 +34,7 @@ test('Pages keeps path-token clients and supports authenticated health and DoH p
     const result = await call(path, { method: 'POST', headers, body: query() });
     assert.equal(rcodeOf(await result.arrayBuffer()), 2);
   }
-  assert.deepEqual(calls, [[PRIMARY, 'error'], [PRIMARY, 'error']]);
+  assert.deepEqual(calls, [[PRIMARY, 'manual'], [PRIMARY, 'manual']]);
 });
 
 test('Workers and R2-bound Pages use Gateway fallback without ECS or geo-bypass', async t => {
@@ -66,5 +66,5 @@ test('Workers and R2-bound Pages use Gateway fallback without ECS or geo-bypass'
     env, waitUntil() {}
   });
   assert.equal(rcodeOf(await result.arrayBuffer()), 0);
-  assert.deepEqual(calls, [[PRIMARY, 'error', original], [FALLBACK, 'error', original]]);
+  assert.deepEqual(calls, [[PRIMARY, 'manual', original], [FALLBACK, 'manual', original]]);
 });

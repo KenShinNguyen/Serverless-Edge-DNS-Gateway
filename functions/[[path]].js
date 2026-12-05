@@ -792,7 +792,19 @@ function buildRedirectResponse(originalQuery, upstreamResponse, targetDomain) {
 async function forwardQuery(query, upstream, gatewayOnly = false) {
   const res = await fetch(upstream, {
     method: 'POST',
-    redirect: gatewayOnly ? 'error' : 'follow',
+    // 'manual', không phải 'error'.
+    //
+    // Runtime Workers từ chối redirect: 'error' trừ khi bật compatibility flag
+    // fetch_redirect_error, và nó từ chối bằng cách ném TypeError TRƯỚC khi gửi
+    // request. Hệ quả: mọi truy vấn qua đường Gateway chết ngay tại đây, không
+    // gói tin nào rời khỏi Worker — nhìn từ ngoài giống hệt "upstream không trả
+    // lời", nên nó ẩn mình sau SERVFAIL rất lâu.
+    //
+    // 'manual' giữ nguyên bảo đảm ban đầu: response 3xx được trả về chứ không
+    // được đi theo, và `!res.ok` ngay dưới loại bỏ nó. Truy vấn DNS vẫn không
+    // bao giờ bị chuyển hướng sang host khác, mà không phụ thuộc vào một flag
+    // runtime phải nhớ bật.
+    redirect: gatewayOnly ? 'manual' : 'follow',
     headers: { 'Content-Type': 'application/dns-message', 'Accept': 'application/dns-message' },
     body: query,
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT)

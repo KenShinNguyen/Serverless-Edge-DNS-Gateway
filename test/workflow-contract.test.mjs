@@ -138,3 +138,24 @@ test("workflow contract: publishing is gated on the default branch, not a hardco
     /DEFAULT_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/
   );
 });
+
+// redirect: 'error' bị runtime Workers từ chối trừ khi bật compatibility flag
+// fetch_redirect_error, và nó từ chối bằng TypeError ném ra TRƯỚC khi gửi
+// request. Mọi truy vấn qua đường Gateway chết ngay tại đó, không gói tin nào
+// rời khỏi Worker, và từ ngoài nhìn vào chỉ thấy SERVFAIL — không phân biệt
+// được với "upstream không trả lời". Lỗi này ẩn mình rất lâu.
+//
+// 'manual' giữ nguyên bảo đảm "không đi theo redirect": response 3xx được trả
+// về và bị `!res.ok` loại bỏ.
+const workerSource = await readFile(resolve(root, "src/index.ts"), "utf8");
+const legacySource = await readFile(resolve(root, "functions/[[path]].js"), "utf8");
+
+test("runtime contract: fetch never uses redirect 'error', which the Workers runtime rejects", () => {
+  for (const [label, source] of [["src/index.ts", workerSource], ["functions/[[path]].js", legacySource]]) {
+    // Bỏ comment trước khi so: chính đoạn chú thích giải thích lỗi này có chứa
+    // chuỗi redirect: 'error', và nó không phải mã chạy.
+    const code = source.split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join("\n");
+    assert.doesNotMatch(code, /redirect:\s*[^,\n]*'error'/, `${label} must not use redirect: 'error'`);
+    assert.match(code, /redirect:\s*gatewayOnly\s*\?\s*'manual'\s*:\s*'follow'/, label);
+  }
+});
