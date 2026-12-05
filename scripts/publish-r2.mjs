@@ -409,6 +409,24 @@ async function main() {
   if (current?.sha256 === actualSha) {
     validateKey(current.key ?? binaryKey, actualSha);
     await headObject(s3, bucket, binaryKey);
+
+    // Binary không đổi nhưng manifest có thể thiếu metadata mới. Nếu bỏ qua ở
+    // đây thì một trường vừa thêm vào schema chỉ xuất hiện khi nào blocklist
+    // tình cờ đổi nội dung — tức là healthcheck đỏ trong khoảng thời gian
+    // không xác định, vì một lý do không liên quan gì tới sức khoẻ hệ thống.
+    // Binary đã được headObject xác nhận tồn tại, nên chỉ ghi lại latest.json.
+    if ((current.sourceSha256 ?? null) !== sourceSha256) {
+      const history = current.history.map((entry, index) =>
+        index === 0 ? { ...entry, sourceSha256 } : entry);
+      const patched = projectManifestFromHistory(history, current.revoked ?? [], new Date().toISOString());
+      assertManifestInvariants(patched, retentionLimit);
+      await putObject(s3, bucket, LATEST_KEY, Buffer.from(JSON.stringify(patched, null, 2) + "\n"), "application/json");
+      console.log(JSON.stringify({
+        status: "metadata-updated", sha256: actualSha, sourceSha256, key: binaryKey
+      }, null, 2));
+      return;
+    }
+
     console.log(JSON.stringify({ status: "unchanged", sha256: actualSha, key: binaryKey }, null, 2));
     return;
   }
