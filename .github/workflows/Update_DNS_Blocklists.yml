@@ -4,6 +4,13 @@ on:
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
+    inputs:
+      # Chốt chặn sụt giảm (mặc định 20%) bảo vệ khỏi nguồn upstream hỏng. Khi
+      # bạn CỐ Ý đổi sang nguồn nhỏ hơn, chạy tay một lần với ngưỡng cao hơn.
+      max_drop_percent:
+        description: 'Ngưỡng % giảm tối đa cho lần chạy này (để trống = 20)'
+        required: false
+        default: ''
   push:
     # Bộ lọc `branches:` không nhận biểu thức nên không viết được "nhánh mặc
     # định" một cách động. Liệt kê cả hai tên để workflow chạy đúng cả trước
@@ -44,6 +51,7 @@ jobs:
         # đoán tên nhánh đó, nên truyền thẳng vào đây.
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MAX_BLOCKLIST_DROP_PERCENT: ${{ inputs.max_drop_percent || '20' }}
         run: |
           bash update_lists.sh
           scripts/commit_push.sh
