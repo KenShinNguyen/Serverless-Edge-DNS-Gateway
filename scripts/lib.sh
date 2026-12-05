@@ -21,7 +21,11 @@ list_group_urls() {
 }
 
 # ============================================================================
-# Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains).
+# Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains, RPZ).
+#
+# RPZ ("example.com CNAME ." / "*.example.com CNAME .") lấy tên owner. Edge và
+# Gateway đều khớp theo hậu tố, nên "*.example.com" quy về "example.com" là
+# đúng nghĩa. Owner dạng trigger (….rpz-ip, ….rpz-nsdname…) không phải domain.
 #
 # KHÔNG xử lý tiền tố "@@" ở đây: trong cú pháp AdBlock, "@@||example.com^" là
 # rule NGOẠI LỆ ("đừng chặn example.com"). Nếu chỉ cắt bỏ "@@" rồi trộn chung,
@@ -30,8 +34,13 @@ list_group_urls() {
 # ============================================================================
 normalize_domains() {
   awk '{
-    if (/^[[:space:]]*$/ || /^[!#]/) next
+    if (/^[[:space:]]*$/ || /^[!#;]/) next
     line = tolower($0)
+    if (line ~ /[[:space:]]cname[[:space:]]/) {
+      sub(/[[:space:]].*/, "", line)
+      sub(/^\*\./, "", line)
+      if (line ~ /\.rpz-[a-z-]+$/) next
+    }
     sub(/^\|\|?/, "", line)
     sub(/\^.*/, "", line)
     sub(/[#!].*/, "", line)
@@ -61,9 +70,10 @@ normalize_domains() {
 # nặng hơn nhiều so với sót một domain quảng cáo.
 DNS_INCOMPATIBLE='#[@?$%]?#|\$|^[[:space:]]*/'
 
-# Từ một nguồn filter: lấy các domain BỊ CHẶN (bỏ rule ngoại lệ @@ và rule hẹp).
+# Từ một nguồn filter: lấy các domain BỊ CHẶN (bỏ rule ngoại lệ @@, ngoại lệ
+# RPZ "CNAME rpz-passthru." và rule hẹp).
 extract_block_domains() {
-  { grep -vE "^[[:space:]]*@@|$DNS_INCOMPATIBLE" || true; } | normalize_domains
+  { grep -viE "^[[:space:]]*@@|[[:space:]]cname[[:space:]]+rpz-passthru\.|$DNS_INCOMPATIBLE" || true; } | normalize_domains
 }
 
 # Đọc nguồn allowlist: chấp nhận cả domain trần lẫn rule @@.
