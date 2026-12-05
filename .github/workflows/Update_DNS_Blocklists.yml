@@ -40,6 +40,10 @@ jobs:
           key: edge-feeds-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: edge-feeds-v1-
       - name: Build and publish lists
+        # commit_push.sh chỉ cho publish từ nhánh mặc định và không được phép
+        # đoán tên nhánh đó, nên truyền thẳng vào đây.
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           bash update_lists.sh
           scripts/commit_push.sh
