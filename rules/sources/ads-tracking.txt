@@ -1,3 +1,4 @@
 https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt
+https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
 https://small.oisd.nl/domainswild2
 https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/popupads-onlydomains.txt
