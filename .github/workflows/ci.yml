@@ -12,7 +12,10 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # Liệt kê cả hai tên nhánh: bộ lọc `branches:` không nhận biểu thức nên
+    # không thể viết "nhánh mặc định" một cách động. Giữ cả hai để CI chạy
+    # đúng cả trước và sau khi nhánh mặc định của repo được chuyển.
+    branches: [main, r2-production-gateway]
     # Bỏ qua commit "Auto-update: blocklists and allowlists" (3 giờ/lần):
     # chúng chỉ đụng rules/*.txt, không ảnh hưởng code.
     paths-ignore:

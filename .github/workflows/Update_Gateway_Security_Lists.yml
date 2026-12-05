@@ -38,7 +38,10 @@ concurrency:
 
 jobs:
   update:
-    if: github.ref == 'refs/heads/main' && !inputs.verify_only && !inputs.verify_r2_pages
+    # Chốt "chỉ chạy trên nhánh mặc định", không hardcode tên nhánh. Arm
+    # `schedule` tách riêng vì payload của event schedule không đảm bảo có
+    # github.event.repository — so sánh trực tiếp sẽ khiến job bị skip âm thầm.
+    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && !inputs.verify_only && !inputs.verify_r2_pages
     runs-on: ubuntu-latest
     env:
       APPLY_GATEWAY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.GATEWAY_AUTO_APPLY == 'true') }}
@@ -118,7 +121,9 @@ jobs:
         run: python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE"
 
   verify:
-    if: github.ref == 'refs/heads/main' && (inputs.verify_only || inputs.verify_r2_pages)
+    # Job này chỉ có nghĩa với workflow_dispatch (cần inputs), nên arm
+    # schedule ở đây vô hại: trên schedule inputs là null, vế sau false.
+    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && (inputs.verify_only || inputs.verify_r2_pages)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

@@ -5,7 +5,10 @@ on:
     - cron: '0 */6 * * *'
   workflow_dispatch:
   push:
-    branches: [main]
+    # Bộ lọc `branches:` không nhận biểu thức nên không viết được "nhánh mặc
+    # định" một cách động. Liệt kê cả hai tên để workflow chạy đúng cả trước
+    # và sau khi nhánh mặc định của repo được chuyển.
+    branches: [main, r2-production-gateway]
     paths:
       - config.env
       - rules/custom_allowlists.txt
@@ -20,7 +23,14 @@ concurrency:
 
 jobs:
   update-lists:
-    if: github.ref == 'refs/heads/main'
+    # Chốt "chỉ chạy trên nhánh mặc định", không hardcode tên nhánh.
+    #
+    # `schedule` phải là một arm riêng: lịch cron chỉ nổ trên nhánh mặc định
+    # nên arm này vừa luôn đúng vừa đúng về ngữ nghĩa. Nếu so sánh trực tiếp
+    # với github.event.repository.default_branch thì payload của event
+    # schedule không đảm bảo có trường đó — điều kiện thành false và job bị
+    # skip âm thầm, đúng loại lỗi im lặng mà cả đợt này đang sửa.
+    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
