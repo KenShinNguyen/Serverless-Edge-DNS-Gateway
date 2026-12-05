@@ -5,13 +5,13 @@
 # cùng mọi rule tên bắt đầu bằng "CGPS Filter Lists", trên tài khoản ứng với
 # secret CLOUDFLARE_ACCOUNT_ID của repo này.
 #
-# Phạm vi ảnh hưởng: xoá HẾT, không phân biệt list đó do repo nào đẩy lên.
-# Nếu bạn có nhiều nơi cùng chạy CGPS trên một tài khoản (ví dụ một repo
-# riêng chặn quảng cáo), tất cả đều bị xoá.
+# Phạm vi ảnh hưởng: mọi list/rule mang tên CGPS gốc ở trên, gồm list bảo mật
+# của repo này và list cũ mà repo cloudflare-gateway-pihole-scripts tạo trước
+# khi đổi tên. Repo đó nay dùng "CGPS Ads List" / "CGPS Ads Filter Lists" —
+# không khớp tiền tố trên — nên list quảng cáo hiện tại KHÔNG bị xoá.
 #
-# Sau khi chạy, Gateway KHÔNG còn list/rule nào của CGPS. Muốn dựng lại:
-#   - List quảng cáo: chạy workflow trong repo cloudflare-gateway-pihole-scripts
-#   - List bảo mật TIF: chạy workflow "Update Filter Lists" của repo này
+# Sau khi chạy, Gateway không còn list/rule bảo mật nào. Muốn dựng lại:
+#   - List bảo mật: chạy workflow "Update Gateway Security Lists" (apply)
 #   - Hoặc dùng Security Categories có sẵn của Zero Trust (miễn phí, không
 #     tốn quota 300k) thay cho list bảo mật
 #
