@@ -54,6 +54,9 @@ function normalizeHistoryEntry(entry, label = "history entry") {
   assertRulesCount(entry.rules, label);
   return {
     sha256: entry.sha256,
+    // Giữ lại khi hợp lệ, null khi không: các bản ghi history công bố trước
+    // khi trường này tồn tại vẫn phải đi qua rollback được.
+    sourceSha256: SHA_RE.test(entry.sourceSha256 ?? "") ? entry.sourceSha256 : null,
     version: String(entry.version ?? "unknown"),
     generatedAt: entry.generatedAt ?? null,
     key: `compiled/rules-${entry.sha256}.bin`,
@@ -350,8 +353,19 @@ async function main() {
 
   const version = process.env.RULE_VERSION || process.env.GITHUB_SHA || actualSha;
   const generatedAt = localStats.generatedAt || new Date().toISOString();
+  // sourceSha256 phải được mang sang manifest công bố, không chỉ nằm ở
+  // latest.json cục bộ: Worker đọc manifest trên R2, và healthcheck.py edge so
+  // trường này với header của rules/blocklists.txt để biết production có đang
+  // phục vụ đúng danh sách vừa build hay không. Thiếu nó thì dừng ngay ở đây
+  // thay vì công bố một snapshot không kiểm chứng được.
+  const sourceSha256 = localLatest.sourceSha256;
+  if (!SHA_RE.test(sourceSha256 ?? "")) {
+    throw new Error(`Invalid or missing sourceSha256 in local latest.json: ${sourceSha256}`);
+  }
+
   const newEntry = {
     sha256: actualSha,
+    sourceSha256,
     version,
     generatedAt,
     key: binaryKey,

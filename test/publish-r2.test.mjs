@@ -8,9 +8,10 @@ import {
   verifyNewlyPublishedPair,
 } from "../scripts/publish-r2.mjs";
 
-function entry(sha, version = sha.slice(0, 8), rules = 10) {
+function entry(sha, version = sha.slice(0, 8), rules = 10, sourceSha256 = null) {
   return {
     sha256: sha,
+    sourceSha256,
     version,
     generatedAt: "2026-11-23T00:00:00.000Z",
     key: `compiled/rules-${sha}.bin`,
@@ -140,4 +141,19 @@ test("missing-object classifier does not hide 403", () => {
 test("history entries retain rules metadata", () => {
   const retained = buildRetainedVersions(null, entry(a, "v1", 123), 1);
   assert.deepEqual(retained[0], entry(a, "v1", 123));
+});
+
+// sourceSha256 là thứ healthcheck.py edge dùng để biết production có đang phục
+// vụ đúng danh sách vừa build hay không. normalizeHistoryEntry lọc trắng danh
+// sách trường, nên nếu ai đó thêm trường mà quên sửa hàm đó thì nó rụng trong
+// im lặng và phép kiểm tra lại trở nên vô nghĩa — đúng lỗi mà thay đổi này sửa.
+test("history entries carry sourceSha256 through normalization", () => {
+  const src = "c".repeat(64);
+  const retained = buildRetainedVersions(null, entry(a, "v1", 123, src), 1);
+  assert.equal(retained[0].sourceSha256, src);
+});
+
+test("invalid sourceSha256 normalizes to null instead of propagating", () => {
+  const retained = buildRetainedVersions(null, entry(a, "v1", 123, "not-a-sha"), 1);
+  assert.equal(retained[0].sourceSha256, null);
 });

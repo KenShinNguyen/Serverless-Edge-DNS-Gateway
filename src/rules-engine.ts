@@ -88,6 +88,11 @@ export class ZeroCopyRuleTable {
 export interface RuleManifest {
   version: string;
   sha256: string;
+  // Hash của file nguồn rules/blocklists.txt, không phải của binary. Optional
+  // vì các snapshot công bố trước khi trường này tồn tại vẫn phải nạp được:
+  // một manifest cũ chỉ khiến healthcheck không so được, không được phép làm
+  // Worker ngừng phục vụ DNS.
+  sourceSha256?: string;
   key: string;
   rules: number;
   generatedAt: string;
@@ -96,6 +101,7 @@ export interface RuleManifest {
 interface SnapshotState {
   version: string;
   sha256: string;
+  sourceSha256: string | null;
   table: ZeroCopyRuleTable;
 }
 
@@ -106,6 +112,7 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 export interface RuleSnapshotHealth {
   status: "uninitialized" | "ready" | "stale" | "degraded";
   sha256: string | null;
+  sourceSha256: string | null;
   ruleCount: number;
   source: "r2" | "embedded-fallback";
   active: boolean;
@@ -151,6 +158,7 @@ export class RuleSnapshotManager {
     return {
       status: active ? (this.lastError ? "stale" : "ready") : (this.lastError ? "degraded" : "uninitialized"),
       sha256: this.active?.sha256 ?? null,
+      sourceSha256: this.active?.sourceSha256 ?? null,
       ruleCount: this.active?.table.ruleCount ?? 0,
       source: active ? "r2" : "embedded-fallback",
       active,
@@ -207,6 +215,9 @@ export class RuleSnapshotManager {
       this.active = {
         version: manifest.version,
         sha256: manifest.sha256,
+        sourceSha256: typeof manifest.sourceSha256 === "string" && SHA256_HEX_RE.test(manifest.sourceSha256)
+          ? manifest.sourceSha256
+          : null,
         table: nextTable,
       };
       this.lastError = null;

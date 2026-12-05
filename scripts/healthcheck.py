@@ -58,8 +58,25 @@ def edge(base, token):
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
     status = pages_health(base, token)
-    if not status["ready"] or status["blocklist_sha256"] != fields[-1]:
-        raise ValueError("Pages is not serving the expected blocklist")
+    if not status["ready"]:
+        raise ValueError("Pages is not ready")
+    # So với source_sha256, không phải blocklist_sha256.
+    #
+    # blocklist_sha256 là hash của artifact nhị phân trên R2; fields[-1] là hash
+    # của file text vừa build. Hai thứ hash hai nội dung khác nhau nên phép so
+    # cũ không bao giờ đúng được, kể cả khi hệ thống hoàn toàn khoẻ — và vì nó
+    # raise ngay tại đây, hai phép kiểm tra hành vi bên dưới (canary bị chặn,
+    # control phân giải được) không bao giờ chạy. Mất lớp kiểm tra thật để đổi
+    # lấy một phép so vô nghĩa.
+    served = status.get("source_sha256")
+    if served is None:
+        raise DeploymentConfigurationError(
+            "Pages does not report source_sha256; republish the R2 snapshot so the manifest carries it"
+        )
+    if served != fields[-1]:
+        raise ValueError(
+            f"Pages is serving blocklist {served[:12]}…, expected {fields[-1][:12]}…"
+        )
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")
