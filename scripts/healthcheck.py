@@ -42,6 +42,9 @@ def pages_health(base, token):
 
 def allowed(url, token, route="Pages"):
     rcode, ips, headers = probe(url, "google.com", token)
+    if rcode == 2:
+        # SERVFAIL usually means the upstream could not answer yet; retry instead of failing fast.
+        raise ValueError(f"{route} control google.com: SERVFAIL (RCODE=2), upstream not answering")
     if rcode != 0 or not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips) or headers.get("X-Blocked"):
         raise DeploymentConfigurationError(
             f"{route} control google.com: DNS RCODE={rcode}, A records={len(ips)}, "
@@ -102,13 +105,13 @@ def gateway_configuration(base, token, *, required=True, expect_r2=False):
 
 def gateway(base, token, *, required=True, expect_r2=False):
     direct = gateway_configuration(base, token, required=required, expect_r2=expect_r2)
-    gateway_canary(direct, "")
-    gateway_canary(base + "/dns-query", token)
+    gateway_canary(direct, "", "Gateway direct")
+    gateway_canary(base + "/dns-query", token, "Pages")
 
 
-def gateway_canary(url, token):
+def gateway_canary(url, token, route="Pages"):
     domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
-    allowed(url, token)
+    allowed(url, token, route)
     rcode, ips, headers = probe(url, domain, token)
     if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
         raise ValueError("Gateway canary did not return the policy block response")
@@ -137,7 +140,7 @@ def main():
         "edge": edge,
         "gateway": gateway,
         "gateway-r2": lambda url, auth: gateway(url, auth, expect_r2=True),
-        "gateway-direct": lambda _url, _token: gateway_canary(gateway_endpoint(), ""),
+        "gateway-direct": lambda _url, _token: gateway_canary(gateway_endpoint(), "", "Gateway direct"),
         "gateway-config": gateway_configuration,
         "gateway-rollout": lambda url, auth: gateway(url, auth, required=False),
         "gateway-rollout-config": lambda url, auth: gateway_configuration(url, auth, required=False),
@@ -164,6 +167,7 @@ def main():
             print(f"Attempt {attempt}: {type(error).__name__}", flush=True)
         if attempt < 10:
             time.sleep(20)
+    print(f"{mode}: still failing after 10 attempts", flush=True)
     return 1
 
 
