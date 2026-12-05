@@ -124,6 +124,7 @@ apexsmrt.b2clogin.com
 api.msrc.microsoft.com
 api.oplata.com
 api.security.microsoft.com
+api.smoot.apple.com
 api.teams.microsoft.com
 api.tech26.de
 apigw.tosspayments.com
@@ -937,6 +938,8 @@ fineco.it
 finecobank.com
 fintro.be
 fio.cz
+firebaseinstallations.googleapis.com
+firebaseremoteconfig.googleapis.com
 firstbank.com.tw
 firstbankcard.com
 firstcard.se
@@ -1493,6 +1496,7 @@ ioffice.kz
 ipay.ua
 ipb.citibank.com.sg
 ipb.ru
+iphone-ld.apple.com
 isbank.com.tr
 isnbank.ru
 isube.anadolubank.com.tr
@@ -1648,6 +1652,7 @@ landbank-horlofftal.de
 landbank.com.tw
 lansforsakringar.se
 larvikbanken.no
+lcdn-locator.apple.com
 leaseplanbank.de
 leboutique.com
 legalandgeneral.com
@@ -1700,6 +1705,7 @@ login.sparebank1.no
 login.vancity.com
 lovizaim.ru
 lzo.com
+m.stripe.network
 m1finance.com
 m24.comertbank.md
 m2mbank.ru
@@ -2742,6 +2748,7 @@ saalesparkasse.de
 saastopankki.fi
 saba.bankmelli-iran.com
 sabb.com
+safebrowsing.brave.com
 saferpay.com
 safra.com.br
 saib.com.sa
@@ -3361,6 +3368,7 @@ titubb.titck.gov.tr
 tmbdirect.com
 to-do.microsoft.com
 tochka.com
+token.safebrowsing.apple.com
 ton.com.br
 toroinvestimentos.com.br
 tossbank.com
