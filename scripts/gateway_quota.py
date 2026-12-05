@@ -8,7 +8,9 @@ import sys
 from urllib.request import Request, urlopen
 
 ITEMS_PER_LIST = 1000  # CGPS v1 chunk size
-ACCOUNT_LIST_LIMIT = 100
+# Zero Trust Free: 300 lists x 1000 entries (the 300k quota CGPS defaults to).
+ACCOUNT_LIST_LIMIT = 300
+ACCOUNT_ITEM_LIMIT = ACCOUNT_LIST_LIMIT * ITEMS_PER_LIST
 
 
 def positive_decimal(value):
@@ -48,7 +50,7 @@ def inventory():
 
 def main():
     count = positive_decimal(sys.argv[1])
-    limit = min(positive_decimal(os.getenv("CLOUDFLARE_LIST_ITEM_LIMIT") or "100000"), 100000)
+    limit = min(positive_decimal(os.getenv("CLOUDFLARE_LIST_ITEM_LIMIT") or str(ACCOUNT_ITEM_LIMIT)), ACCOUNT_ITEM_LIMIT)
     needed = (count + ITEMS_PER_LIST - 1) // ITEMS_PER_LIST
     existing, managed = inventory() if "--live" in sys.argv[2:] else (0, 0)
     free = max(0, ACCOUNT_LIST_LIMIT - existing)
