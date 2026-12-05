@@ -146,7 +146,11 @@ test('public Apple profile and fallback resolver remain available', async t => {
     return new Response(options.body);
   });
   assert.equal((await f.query('public.example')).status, 200);
-  assert.deepEqual(calls, ['https://1dy4kc9lts.cloudflare-gateway.com/dns-query', 'https://hjuoeyobhf.cloudflare-gateway.com/dns-query']);
+  // With no UPSTREAM_* variables set, the built-in defaults must be public
+  // resolvers from two different providers — never a personal Gateway location,
+  // which would leak through every fork of this public repository.
+  assert.deepEqual(calls, ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query']);
+  assert.ok(!calls.some(url => String(url).includes('cloudflare-gateway.com')));
 });
 
 test('cron confirms PATCH before reporting success and rejects missing config', async t => {

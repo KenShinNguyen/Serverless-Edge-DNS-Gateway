@@ -51,12 +51,15 @@ A secure, high-performance DNS-over-HTTPS (DoH) proxy running on Cloudflare's gl
 Detailed settings are managed at the top of the [functions/[[path]].js](functions/%5B%5Bpath%5D%5D.js) file.
 
 ### Resolvers & Upstreams
-Set `UPSTREAM_PRIMARY` and `UPSTREAM_FALLBACK` to your own HTTPS DoH URLs in the Pages project settings to use your Cloudflare Gateway policies. Store private location URLs as secrets, then redeploy. Both original Gateway locations are used by default.
+Set `UPSTREAM_PRIMARY` and `UPSTREAM_FALLBACK` to your own HTTPS DoH URLs in the Pages project settings to use your Cloudflare Gateway policies. Store private location URLs as secrets, then redeploy. The defaults are public resolvers, so a fresh fork resolves correctly before you configure anything.
+
+> [!WARNING]
+> **Never commit a personal Gateway location URL to this repository.** It is public, so every fork inherits the hardcoded upstream and routes *its* DNS traffic through *your* Zero Trust account, where it also lands in your Gateway logs. If one ever leaks into git history, rotate it: create a new DNS location, update the Pages variable, then delete the old location.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `UPSTREAM_PRIMARY` | `https://1dy4kc9lts.cloudflare-gateway.com/dns-query` | Primary Cloudflare Gateway location. |
-| `UPSTREAM_FALLBACK` | `https://hjuoeyobhf.cloudflare-gateway.com/dns-query` | Used when the primary fails. |
+| `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | Primary resolver. Set this to your Gateway location to enforce your DNS policies. |
+| `UPSTREAM_FALLBACK` | `https://dns.google/dns-query` | Used when the primary fails; a different provider, so failover is meaningful. |
 | `UPSTREAM_GEO_BYPASS`| `dns.quad9.net` | Used when upstream returns loopback (127.0.0.1). |
 
 ### Access and tokens
