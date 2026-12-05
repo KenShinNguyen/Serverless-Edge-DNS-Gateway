@@ -1,6 +1,7 @@
-# Repo này cố ý không có bước build: Cloudflare Pages phục vụ thẳng từ thư mục
-# gốc. Không có dependency nào để cài — các mục dưới đây chỉ để rác cục bộ
-# không lọt vào commit.
+# Nhánh runtime Workers CÓ bước build (tsc + scripts/compile-rules.mjs), nên
+# ngoài rác cục bộ còn phải loại trừ đầu ra của compiler: artifact rules nhị
+# phân được công bố lên R2 bởi publish-rules-r2.yml, không bao giờ commit.
+dist/
 node_modules/
 npm-debug.log*
 .DS_Store

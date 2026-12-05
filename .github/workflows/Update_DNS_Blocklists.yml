@@ -2,54 +2,40 @@ name: Update DNS Blocklists
 
 on:
   schedule:
-    # Mỗi 3 giờ — đủ tươi cho list quảng cáo, tránh phình lịch sử git
-    # (mỗi commit là ~25MB blocklist)
-    - cron: '0 */3 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - config.env
+      - rules/custom_allowlists.txt
+      - rules/sources/**
 
 permissions:
   contents: write
 
-# Chặn 2 lần chạy chồng nhau (ví dụ: workflow_dispatch thủ công trong lúc lịch
-# cron cũng đang chạy) — đây là nguyên nhân phổ biến nhất khiến bước "Commit
-# and Push changes" bị remote từ chối (non-fast-forward): 2 job cùng checkout
-# ở base commit giống nhau, job push sau bị đá vì main đã bị job kia đẩy lên
-# trước. cancel-in-progress: true huỷ job cũ, chỉ giữ lại lần chạy mới nhất —
-# an toàn vì mọi thứ chỉ tồn tại trên runner tạm, chưa từng commit dở dang.
-#
-# Group đặt cố định theo tên file thay vì ${{ github.workflow }}: biến đó trả
-# về tên hiển thị của workflow, nên 2 file lỡ trùng `name:` sẽ dùng chung một
-# group và huỷ lẫn nhau mỗi lần cron chạy.
 concurrency:
-  group: update-dns-blocklists-${{ github.ref }}
-  cancel-in-progress: true
+  group: publish-edge-blocklist
+  cancel-in-progress: false
 
 jobs:
   update-lists:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      # Đã bỏ bước "Restore blocklist download cache" (actions/cache): nó lưu
-      # thư mục .cache/blocklists mà update_lists.sh không hề ghi vào, còn key
-      # lại gắn ${{ github.run_id }} nên không lần nào trùng. Kết quả là mỗi
-      # run đều "Cache not found" rồi kết thúc bằng cảnh báo "Path Validation
-      # Error: Path(s) ... do(es) not exist" — không tiết kiệm được gì. Muốn
-      # cache thật thì phải cho update_lists.sh tải bằng curl -z vào đúng thư
-      # mục đó trước đã.
-
-      - name: Run update script
-        run: ./update_lists.sh
-
-      - name: Commit and Push changes
-        uses: stefanzweifel/git-auto-commit-action@v5
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v4
         with:
-          commit_message: "Auto-update: blocklists and allowlists"
-          file_pattern: 'rules/*.txt'
-          branch: ${{ github.ref }}
-
-      # Không có bước health check: workflow này chỉ lo cập nhật list. Việc
-      # deploy do Cloudflare Pages tự làm khi thấy commit mới, và trạng thái
-      # deploy xem trực tiếp ở dashboard Pages.
+          path: .cache/feeds
+          key: edge-feeds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: edge-feeds-v1-
+      - name: Build and publish lists
+        run: |
+          bash update_lists.sh
+          scripts/commit_push.sh
+      - name: Verify deployed DoH
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+          DOH_TOKEN: ${{ secrets.DOH_TOKEN }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+        run: python3 scripts/healthcheck.py edge
