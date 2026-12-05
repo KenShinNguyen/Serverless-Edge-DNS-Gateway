@@ -23,6 +23,8 @@ on:
 
 permissions:
   contents: write
+  # Kích hoạt và theo dõi workflow publish R2 sau khi commit blocklist.
+  actions: write
 
 concurrency:
   group: publish-edge-blocklist
@@ -55,6 +57,29 @@ jobs:
         run: |
           bash update_lists.sh
           scripts/commit_push.sh
+      # Edge đọc blocklist từ snapshot R2, không từ file vừa commit. Commit đẩy
+      # bằng GITHUB_TOKEN không kích hoạt workflow khác, nên phải dispatch tay
+      # rồi chờ xong; nếu không, bước kiểm tra bên dưới luôn thấy hash cũ.
+      # Dispatch trên nhánh để workflow kia checkout đúng commit vừa push.
+      - name: Publish rules to R2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+        run: |
+          set -euo pipefail
+          since=$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run publish-rules-r2.yml --ref "$PUBLISH_BRANCH" -f action=publish
+          run_id=
+          for _ in $(seq 24); do
+            sleep 5
+            run_id=$(gh run list --workflow publish-rules-r2.yml --event workflow_dispatch \
+              --branch "$PUBLISH_BRANCH" --created ">=$since" --limit 1 \
+              --json databaseId --jq '.[0].databaseId // empty')
+            [[ -n "$run_id" ]] && break
+          done
+          [[ -n "$run_id" ]] || { echo "R2 publish run did not start" >&2; exit 1; }
+          echo "Waiting for R2 publish run $run_id"
+          gh run watch "$run_id" --exit-status --interval 15
       - name: Verify deployed DoH
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
