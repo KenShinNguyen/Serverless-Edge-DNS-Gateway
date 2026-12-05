@@ -116,3 +116,19 @@ gcc.remotehelp.microsoft.com
 wvd.microsoft.com
 edge.microsoft.com
 cdn-dynmedia-1.microsoft.com
+# Phản chiếu policy Gateway "Host allow to internet".
+#
+# Policy đó nằm ở Gateway, tức nửa sau của đường đi. Worker tra blocklist
+# trước và trả NXDOMAIN ngay khi khớp, nên nếu một trong các host này lọt
+# vào blocklist (5 nguồn ngoài, cập nhật 6 tiếng/lần) thì policy Allow
+# không bao giờ được chạy tới: app hỏng trong khi dashboard vẫn báo Allow.
+# Giữ hai tầng đồng bộ để tầng edge không âm thầm phủ quyết quyết định đã
+# đưa ra ở Gateway.
+api.smoot.apple.com
+lcdn-locator.apple.com
+iphone-ld.apple.com
+token.safebrowsing.apple.com
+firebaseinstallations.googleapis.com
+firebaseremoteconfig.googleapis.com
+safebrowsing.brave.com
+m.stripe.network
