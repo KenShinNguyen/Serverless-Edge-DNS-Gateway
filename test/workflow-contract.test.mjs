@@ -119,3 +119,22 @@ test("workflow contract: rollback and unrevoke input validation is shell-safe", 
   assert.match(workflow, /unrevoke target_sha must be a 64-character lowercase SHA-256/);
   assert.match(workflow, /node scripts\/publish-r2\.mjs --rollback \"\$TARGET_SHA\" --reason \"\$ROLLBACK_REASON\"/);
 });
+
+// commit_push.sh từng so sánh nhánh hiện tại với chuỗi "main". Khi nhánh mặc
+// định của repo đổi, update_lists.sh vẫn build xong rồi script từ chối commit:
+// workflow đỏ, blocklist đứng im, và thông báo lỗi nghe như một quyết định cố
+// ý chứ không như một giả định đã hết hạn. Chốt lại bằng test để tên nhánh
+// không bao giờ quay lại dạng ghi cứng.
+const blocklistWorkflow = await readFile(
+  resolve(root, ".github/workflows/Update_DNS_Blocklists.yml"), "utf8");
+const commitPush = await readFile(resolve(root, "scripts/commit_push.sh"), "utf8");
+
+test("workflow contract: publishing is gated on the default branch, not a hardcoded name", () => {
+  assert.doesNotMatch(commitPush, /==\s*main\b/);
+  assert.match(commitPush, /DEFAULT_BRANCH:\?/);
+  assert.match(commitPush, /\[\[\s*"\$branch"\s*==\s*"\$default"\s*\]\]/);
+  assert.match(
+    blocklistWorkflow,
+    /DEFAULT_BRANCH:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/
+  );
+});

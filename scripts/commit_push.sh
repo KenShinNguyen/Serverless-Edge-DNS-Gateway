@@ -2,8 +2,21 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-branch=${GITHUB_REF_NAME:-main}
-[[ "$branch" == main ]] || { echo "Publishing is restricted to main." >&2; exit 1; }
+# Chốt "chỉ publish từ nhánh mặc định", không ghi cứng tên nhánh.
+#
+# Bản cũ so sánh với chuỗi "main". Khi nhánh mặc định của repo đổi sang
+# r2-production-gateway, update_lists.sh vẫn build xong toàn bộ blocklist rồi
+# script này từ chối commit — build thành công, kết quả bị vứt, workflow đỏ với
+# một thông báo nghe như cố ý. rules/blocklists.txt đứng im từ đó.
+#
+# DEFAULT_BRANCH do workflow truyền vào từ github.event.repository.default_branch.
+# Thiếu nó thì dừng hẳn thay vì đoán: đoán sai một lần nữa là lại âm thầm hỏng.
+default=${DEFAULT_BRANCH:?Missing DEFAULT_BRANCH (pass github.event.repository.default_branch)}
+branch=${GITHUB_REF_NAME:?Missing GITHUB_REF_NAME}
+[[ "$branch" == "$default" ]] || {
+  echo "Publishing is restricted to the default branch ($default); refusing on $branch." >&2
+  exit 1
+}
 paths=(rules/blocklists.txt rules/allowlists.txt)
 build_inputs=(config.env update_lists.sh scripts/lib.sh scripts/check-rule-drop.mjs rules/custom_allowlists.txt rules/sources)
 base=$(git rev-parse HEAD)
