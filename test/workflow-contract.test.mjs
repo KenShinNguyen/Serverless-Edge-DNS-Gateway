@@ -158,3 +158,28 @@ test("runtime contract: fetch never uses redirect 'error', which the Workers run
     assert.match(code, /redirect:\s*gatewayOnly\s*\?\s*'manual'\s*:\s*'follow'/, label);
   }
 });
+
+// _routes.json quyết định request nào vào Worker và request nào trả về asset
+// tĩnh. Nó trông như tàn dư của Pages Functions — wrangler.jsonc cũng khai
+// assets.run_worker_first với đúng danh sách route đó — nên rất dễ bị kết luận
+// nhầm là thừa. Xoá nó đi thì mọi route động trả 404 và toàn bộ DNS chết, như
+// đã xảy ra thật. Chốt lại: file phải tồn tại, và mọi route trong
+// run_worker_first phải có mặt trong include.
+const routesJson = JSON.parse(await readFile(resolve(root, "_routes.json"), "utf8"));
+const wranglerConfig = await readFile(resolve(root, "wrangler.jsonc"), "utf8");
+
+test("runtime contract: _routes.json covers every route wrangler sends to the Worker", () => {
+  assert.equal(routesJson.version, 1);
+  // Trích riêng mảng thay vì parse cả wrangler.jsonc: nó là JSONC, và một
+  // regex xoá comment ngây thơ sẽ cắt nhầm vào "https://" trong các URL.
+  const block = /"run_worker_first"\s*:\s*\[([^\]]*)\]/.exec(wranglerConfig);
+  assert.ok(block, "wrangler.jsonc must declare assets.run_worker_first");
+  const workerFirst = [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(workerFirst.length > 0);
+  for (const route of workerFirst) {
+    assert.ok(
+      routesJson.include.includes(route),
+      `_routes.json must include ${route}; dropping it makes that route 404`
+    );
+  }
+});
