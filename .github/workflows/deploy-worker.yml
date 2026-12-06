@@ -1,0 +1,67 @@
+# Deploy Worker lên Cloudflare bằng wrangler.
+#
+# Đây là đường deploy DUY NHẤT sau khi hợp nhất runtime. Repo từng có hai
+# runtime song song — functions/[[path]].js chạy qua Cloudflare Pages và
+# src/index.ts chạy như Worker — với quan hệ không ai nắm rõ. Hệ quả thật:
+# test nhắm vào bản không phục vụ traffic nên một bug SERVFAIL sống sót qua
+# mọi lần CI xanh, và một lần dọn dẹp nhầm file đã làm sập DNS 15 phút.
+#
+# Một runtime, một đường deploy, không còn chỗ nào mơ hồ.
+name: Deploy Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [r2-production-gateway]
+    # Thay đổi chỉ chạm rules/*.txt không cần deploy lại Worker: rule được nạp
+    # từ snapshot R2 lúc chạy, không nhúng vào bundle.
+    paths-ignore:
+      - 'rules/**'
+      - '**.md'
+
+permissions:
+  contents: read
+
+# Không bao giờ để hai lần deploy chồng nhau: lần chậm hơn có thể ghi đè bản
+# mới hơn.
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Chốt "chỉ deploy từ nhánh mặc định", không hardcode tên nhánh.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      # Deploy là hành động không hoàn tác được trên production, nên chạy lại
+      # đủ bộ kiểm tra ngay tại đây thay vì tin vào một run CI khác đã xanh.
+      - name: TypeScript check
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || {
+            echo '::error::Thiếu secret CLOUDFLARE_WORKERS_API_TOKEN (cần quyền Workers Scripts:Edit)'
+            exit 1
+          }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || {
+            echo '::error::Thiếu secret CLOUDFLARE_ACCOUNT_ID'
+            exit 1
+          }
+          npx wrangler deploy
