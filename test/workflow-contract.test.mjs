@@ -148,10 +148,9 @@ test("workflow contract: publishing is gated on the default branch, not a hardco
 // 'manual' giữ nguyên bảo đảm "không đi theo redirect": response 3xx được trả
 // về và bị `!res.ok` loại bỏ.
 const workerSource = await readFile(resolve(root, "src/index.ts"), "utf8");
-const legacySource = await readFile(resolve(root, "functions/[[path]].js"), "utf8");
 
 test("runtime contract: fetch never uses redirect 'error', which the Workers runtime rejects", () => {
-  for (const [label, source] of [["src/index.ts", workerSource], ["functions/[[path]].js", legacySource]]) {
+  for (const [label, source] of [["src/index.ts", workerSource]]) {
     // Bỏ comment trước khi so: chính đoạn chú thích giải thích lỗi này có chứa
     // chuỗi redirect: 'error', và nó không phải mã chạy.
     const code = source.split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join("\n");

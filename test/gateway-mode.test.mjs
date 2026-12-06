@@ -2,11 +2,27 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { query, rcodeOf } from './helpers.mjs';
 
+// Các test này từng chạy trên functions/[[path]].js — runtime Pages cũ đã
+// không còn phục vụ traffic nào. Nghĩa là đường Gateway, chỗ dễ hỏng nhất
+// trong hệ thống, chỉ được kiểm trên mã chết: bug redirect: 'error' sống sót
+// qua mọi lần CI xanh cho tới khi production SERVFAIL hàng loạt. Giờ chúng
+// nhắm thẳng vào src/index.ts, thứ thật sự đang chạy.
+
 const PRIMARY = 'https://primary.cloudflare-gateway.com/dns-query';
 const FALLBACK = 'https://secondary.cloudflare-gateway.com/dns-query';
 
-test('Pages keeps path-token clients and supports authenticated health and DoH probes', async t => {
-  const { onRequest } = await import('../functions/[[path]].js?gateway');
+// Mỗi case một bản module riêng: cấu hình upstream và cờ "đã nạp list" đều
+// nằm ở module scope và chỉ được áp đúng một lần.
+let instance = 0;
+async function loadWorker() {
+  return (await import(`../src/index.ts?gateway=${instance++}`)).default;
+}
+
+const call = (worker, path, env, options = {}) =>
+  worker.fetch(new Request('https://edge.example' + path, options), env, { waitUntil() {} });
+
+test('gateway mode: path token, authenticated health, and DoH probes all reach Gateway', async t => {
+  const worker = await loadWorker();
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (new URL(url).pathname.startsWith('/rules/')) return new Response('ads.example\n');
@@ -18,27 +34,32 @@ test('Pages keeps path-token clients and supports authenticated health and DoH p
     DOH_ACCESS_TOKEN: 'probe-token',
     GATEWAY_REQUIRED: 'true',
     UPSTREAM_PRIMARY: PRIMARY,
+    // Fallback không phải Gateway location: ở chế độ gateway nó bị bỏ qua, nên
+    // chỉ PRIMARY được gọi. Chốt lại để truy vấn DNS không bao giờ rò sang
+    // resolver công cộng khi Gateway là bắt buộc.
     UPSTREAM_FALLBACK: 'https://dns.google/dns-query'
   };
-  const call = (path, options) => onRequest({
-    request: new Request('https://edge.example' + path, options),
-    env, waitUntil() {}
-  });
-  assert.equal((await call('/health')).status, 401);
+
+  assert.equal((await call(worker, '/health', env, { method: 'GET' })).status, 401);
+
   const auth = { Authorization: 'Bearer probe-token' };
-  const health = await call('/health', { headers: auth });
+  const health = await call(worker, '/health', env, { method: 'GET', headers: auth });
   assert.equal(health.status, 200);
   assert.equal(health.headers.get('cache-control'), 'no-store');
   assert.equal((await health.json()).gateway_required, true);
+
   for (const [path, headers] of [['/dns-query/legacy-token', {}], ['/dns-query', auth]]) {
-    const result = await call(path, { method: 'POST', headers, body: query() });
+    const result = await call(worker, path, env, { method: 'POST', headers, body: query() });
     assert.equal(rcodeOf(await result.arrayBuffer()), 2);
   }
+
+  // 'manual', không phải 'error': runtime Workers từ chối 'error' bằng một
+  // TypeError ném ra trước khi gửi request, và mọi truy vấn chết tại chỗ.
   assert.deepEqual(calls, [[PRIMARY, 'manual'], [PRIMARY, 'manual']]);
 });
 
-test('Workers and R2-bound Pages use Gateway fallback without ECS or geo-bypass', async t => {
-  const { onRequest } = await import('../functions/[[path]].js');
+test('gateway mode with R2 binding: falls back to the second Gateway location, no ECS, no geo-bypass', async t => {
+  const worker = await loadWorker();
   const env = {
     RULES_BUCKET: { async get() { return null; } },
     GATEWAY_REQUIRED: 'true',
@@ -55,16 +76,18 @@ test('Workers and R2-bound Pages use Gateway fallback without ECS or geo-bypass'
     answer[2] |= 0x80;
     return new Response(answer);
   });
-  const health = await onRequest({ request: new Request('https://edge.example/health'), env, waitUntil() {} });
+
+  const health = await call(worker, '/health', env, { method: 'GET' });
   assert.equal(health.status, 503);
   assert.equal((await health.json()).rules_source, 'embedded-fallback');
 
-  const result = await onRequest({
-    request: new Request('https://edge.example/dns-query', {
-      method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
-    }),
-    env, waitUntil() {}
+  const result = await call(worker, '/dns-query', env, {
+    method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
   });
   assert.equal(rcodeOf(await result.arrayBuffer()), 0);
+
+  // Truy vấn gửi đi phải là bản gốc từng byte: ECS_MODE='force' không được
+  // tiêm subnet của client, và geo-bypass không được chen vào, khi Gateway là
+  // bắt buộc.
   assert.deepEqual(calls, [[PRIMARY, 'manual', original], [FALLBACK, 'manual', original]]);
 });

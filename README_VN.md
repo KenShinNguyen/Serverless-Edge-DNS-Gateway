@@ -40,7 +40,7 @@ Dịch vụ DNS-over-HTTPS (DoH) bảo mật, hiệu năng cao, chạy trên h�
 
 ## ⚙️ Cấu hình
 
-Các cài đặt theo từng deployment (upstream, token, CORS) được đọc từ **biến môi trường** — vào Cloudflare Pages > **Settings > Environment variables** để thiết lập, sau đó redeploy. Các công tắc tính năng (adblock, ECS, lọc loại truy vấn) vẫn nằm ở đầu file [functions/[[path]].js](functions/[[path]].js).
+Các cài đặt theo từng deployment (upstream, token, CORS) được đọc từ **biến môi trường** — vào Cloudflare Pages > **Settings > Environment variables** để thiết lập, sau đó redeploy. Các công tắc tính năng (adblock, ECS, lọc loại truy vấn) vẫn nằm ở đầu file [src/index.ts](src/index.ts).
 
 ### Biến môi trường
 
@@ -165,7 +165,7 @@ Thiết bị ──DoH──▶ Pages Function (Lớp 1: quảng cáo/tracking ~
 
 ## 🧪 Phát triển & kiểm thử
 
-Toàn bộ tầng DNS trong [functions/[[path]].js](functions/[[path]].js) là parser và serializer wire-format viết tay, nên repo có sẵn bộ test đi kèm. Không cần cài gì cả — dự án cố ý giữ thiết kế zero-build để Cloudflare Pages deploy thẳng từ thư mục gốc, và test runner có sẵn trong Node (từ Node 18) là đủ:
+Toàn bộ tầng DNS trong [src/index.ts](src/index.ts) là parser và serializer wire-format viết tay, nên repo có sẵn bộ test đi kèm. Cài dependency một lần, rồi chạy test runner có sẵn trong Node:
 
 ```bash
 node --test 'test/*.test.mjs'
