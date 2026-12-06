@@ -1216,6 +1216,14 @@ async function handleRequest(request, context) {
     <string>${profileId}</string>
     <key>PayloadRemovalDisallowed</key>
     <false/>
+    <!-- macOS 26 (Tahoe) chỉ nhận cấu hình DNS ở phạm vi System. Không khai
+         khoá này thì profile mặc định về phạm vi User và máy từ chối cài với
+         thông báo gây hiểu nhầm: "The 'VPN Service' payload could not be
+         installed" — dù profile không hề chứa payload VPN nào (macOS hiện
+         thực DNS settings bằng một network extension giống VPN). iOS bỏ qua
+         khoá này vì profile ở đó vốn đã áp cho toàn thiết bị. -->
+    <key>PayloadScope</key>
+    <string>System</string>
     <key>PayloadType</key>
     <string>Configuration</string>
     <key>PayloadUUID</key>

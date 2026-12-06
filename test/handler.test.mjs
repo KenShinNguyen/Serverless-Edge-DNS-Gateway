@@ -243,6 +243,19 @@ test('/apple serves a mobileconfig whose UUIDs are stable for a host', async () 
   assert.match(first, /com\.apple\.dnsSettings\.managed/);
 });
 
+// macOS 26 (Tahoe) chỉ nhận cấu hình DNS ở phạm vi System. Thiếu khoá này thì
+// profile mặc định về phạm vi User và máy từ chối cài với một thông báo dẫn
+// người đọc đi sai hướng: "The 'VPN Service' payload could not be installed",
+// dù profile không chứa payload VPN nào. Chốt lại để khoá không bị bỏ rơi.
+test('/apple profile is System scope so macOS 26 accepts it', async () => {
+  const worker = await loadWorker();
+  stubFetch(okUpstream(response({ answers: [] })));
+
+  const profile = await (await call(worker, '/apple', { method: 'GET' })).text();
+
+  assert.match(profile, /<key>PayloadScope<\/key>\s*<string>System<\/string>/);
+});
+
 test('an unknown route is a 404 and OPTIONS is answered without CORS by default', async () => {
   const worker = await loadWorker();
   stubFetch(okUpstream(response({ answers: [] })));
