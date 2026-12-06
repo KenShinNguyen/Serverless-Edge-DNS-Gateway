@@ -5,7 +5,9 @@
     "test": "node --experimental-strip-types --test 'test/*.test.mjs'",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck",
-    "compile-rules": "node scripts/compile-rules.mjs"
+    "compile-rules": "node scripts/compile-rules.mjs",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run --outdir dist/worker"
   },
   "devDependencies": {
     "wrangler": "^4.50.0",

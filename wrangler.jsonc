@@ -3,6 +3,7 @@
   "name": "serverless-edge-dns-gateway",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-20",
+  "workers_dev": true,
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -18,11 +19,11 @@
     "enabled": true,
     "head_sampling_rate": 0.05
   },
-  "triggers": {
-    "crons": [
-      "0 */6 * * *"
-    ]
-  },
+  // Không khai cron ở đây: Worker không export handler `scheduled`, nên mỗi
+  // lần cron nổ là một lần chạy thất bại trong im lặng. Và cron cũng không
+  // giúp được gì — mỗi lần nổ là một isolate mới, không làm ấm cache cho
+  // request của người dùng. ruleSnapshotManager đã tự revalidate R2 mỗi 5 phút
+  // theo request. Việc build và publish rules do GitHub Actions lo.
   "vars": {
     "ECS_MODE": "selective",
     "UPSTREAM_ECS": "https://dns.google/dns-query",

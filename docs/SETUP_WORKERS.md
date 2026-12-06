@@ -1,0 +1,144 @@
+# Dựng lại từ đầu trên Workers
+
+Tài liệu này liệt kê những bước **không có code nào thay thế được**. Chúng nằm trên dashboard Cloudflare và trong secrets của GitHub, nên `git clone` rồi `npm install` không đủ để hệ thống chạy.
+
+Thứ tự dưới đây có chủ ý: mỗi bước kiểm chứng được ngay, và không bước nào làm gián đoạn dịch vụ đang chạy.
+
+---
+
+## 0. Những gì code đã lo
+
+Không cần đụng tới: parser DNS wire-format, engine rule nhị phân, pipeline build blocklist, publish lên R2 kèm rollback, và 158 test. Chúng chạy tự động qua GitHub Actions.
+
+## 1. Bucket R2
+
+Dashboard → **R2 Object Storage** → tạo bucket tên `dns-compiled-rules`.
+
+Tên phải khớp `wrangler.jsonc` (`r2_buckets[0].bucket_name`). Đổi tên thì phải sửa cả hai nơi.
+
+## 2. Token R2 cho GitHub Actions
+
+R2 → **API Tokens** → **Create Account API token** (không phải User token: User token chết theo tài khoản cá nhân, không hợp cho CI).
+
+- Permission: **Object Read & Write**
+- Bucket: `dns-compiled-rules` — cẩn thận đừng chọn nhầm bucket staging nếu có
+
+Trang kết quả hiện Access Key ID và Secret Access Key **đúng một lần**. Chép cả hai ngay.
+
+## 3. Gateway DNS location
+
+Zero Trust → **Gateway** → **DNS Locations** → Add a location.
+
+Mở location vừa tạo, lấy **DoH subdomain**: `https://<slug>.cloudflare-gateway.com/dns-query`.
+
+Slug đó là bí mật — ai có nó là dùng được Gateway của bạn. Đừng commit vào repo.
+
+Kiểm chứng trước khi đi tiếp:
+
+```bash
+curl -sS -H 'accept: application/dns-json' \
+  'https://<slug>.cloudflare-gateway.com/dns-query?name=example.com&type=A'
+```
+
+Phải thấy `"Status":0` kèm `Answer`.
+
+> `isGatewayLocation()` chỉ kiểm **hình dạng** URL bằng regex, không kiểm location có sống. Gõ sai slug một ký tự thì `/health` vẫn báo `gateway_upstream_configured: true` trong khi mọi truy vấn SERVFAIL. Luôn test bằng `curl` trước.
+
+## 4. Token Cloudflare cho deploy
+
+Dashboard → **My Profile → API Tokens** → Create Token.
+
+Quyền tối thiểu:
+
+| Scope | Quyền |
+|---|---|
+| Account → Workers Scripts | Edit |
+| Account → Workers R2 Storage | Edit |
+
+Lấy thêm **Account ID** ở trang chủ dashboard.
+
+## 5. Secrets trên GitHub
+
+Repo → Settings → Secrets and variables → **Actions**.
+
+| Secret | Nguồn |
+|---|---|
+| `CLOUDFLARE_WORKERS_API_TOKEN` | Bước 4 |
+| `CLOUDFLARE_ACCOUNT_ID` | Bước 4 |
+| `R2_ACCESS_KEY_ID` | Bước 2 |
+| `R2_SECRET_ACCESS_KEY` | Bước 2 |
+| `R2_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
+| `GATEWAY_DOH_ENDPOINT` | Bước 3 |
+| `DOH_ACCESS_TOKEN` | Chuỗi ngẫu nhiên bạn tự sinh |
+
+Biến (tab **Variables**, không phải Secrets):
+
+| Variable | Giá trị |
+|---|---|
+| `HEALTHCHECK_ENDPOINT` | URL Worker, **không có đường dẫn phía sau** |
+| `GATEWAY_CANARY_DOMAIN` | Một domain bạn chắc chắn Gateway sẽ chặn |
+
+## 6. Deploy lần đầu
+
+```bash
+npm ci
+npx wrangler deploy
+```
+
+Wrangler sẽ hỏi đăng nhập nếu chạy tay. Kết quả in ra URL `https://serverless-edge-dns-gateway.<subdomain>.workers.dev` — đó là endpoint DoH của bạn.
+
+Từ lần sau, workflow **Deploy Worker** tự deploy mỗi khi nhánh mặc định có commit.
+
+## 7. Secrets trên Worker
+
+Những giá trị này **không** nằm trong `wrangler.jsonc` vì chúng là bí mật hoặc riêng theo từng deployment:
+
+```bash
+npx wrangler secret put DOH_TOKEN            # token trên đường dẫn: /dns-query/<token>
+npx wrangler secret put DOH_ACCESS_TOKEN     # token Bearer cho healthcheck
+npx wrangler secret put UPSTREAM_PRIMARY     # URL Gateway DoH từ bước 3
+```
+
+Hai biến không bí mật nhưng vẫn phải đặt tay, qua dashboard Worker → Settings → Variables:
+
+| Biến | Giá trị | Ý nghĩa |
+|---|---|---|
+| `GATEWAY_REQUIRED` | `true` | Bắt buộc đi qua Gateway. Đặt `false` thì vẫn chặn quảng cáo bằng rule R2, chỉ mất Security Categories |
+| `UPSTREAM_FALLBACK` | Một Gateway location thứ hai, hoặc để trống | Ở chế độ gateway, mọi fallback **không phải** `*.cloudflare-gateway.com` đều bị bỏ qua. Điền `dns.google` vào đây là vô nghĩa |
+
+Biến của Worker có hiệu lực ngay, không cần deploy lại.
+
+## 8. Nạp rules lần đầu
+
+Chạy workflow theo thứ tự:
+
+1. **Update DNS Blocklists** — build blocklist từ các nguồn trong `rules/sources/`, commit, rồi tự gọi publish lên R2
+2. **Update Gateway Security Lists** với `verify_r2_pages=true` — kiểm chứng toàn chuỗi
+
+Xong thì `/health` phải trả về:
+
+```json
+{ "ready": true, "rules_source": "r2", "gateway_required": true }
+```
+
+## 9. Cài lên thiết bị
+
+Mở `https://<worker-url>/apple/<DOH_TOKEN>` trên iPhone hoặc Mac để tải profile, rồi cài.
+
+Trên macOS 15 trở xuống: cài là xong. Trên **macOS 26 (Tahoe)**: profile phải khai `PayloadScope: System` — repo đã làm sẵn, nhưng nếu bạn thấy lỗi *"The 'VPN Service' payload could not be installed"* thì đó là dấu hiệu khoá này bị thiếu.
+
+Trên iOS, cài xong **chưa đủ**: vào Settings → General → **VPN, DNS & Device Management** → **DNS** → chọn profile. Để ở *Automatic* thì profile nằm im.
+
+---
+
+## Những thứ đã làm mất thời gian, ghi lại để khỏi lặp
+
+**Một thiết bị chỉ có một resolver.** Nếu máy đang chạy NextDNS, AdGuard hay 1.1.1.1 app, chúng sẽ tranh nhau. Tệ hơn: NextDNS có tính năng chặn resolver DoH bên thứ ba, nó sẽ chặn chính domain Worker của bạn — và vì tên miền Worker phải được phân giải bằng resolver hệ thống *trước* khi DoH hoạt động, bạn sẽ **mất mạng hoàn toàn** chứ không chỉ mất lọc.
+
+Dấu hiệu nhận biết: `openssl s_client` trả về chứng chỉ của một CA lạ thay vì CA công cộng.
+
+**Trần của Cloudflare Gateway là 100 list × 1.000 mục = 100.000 domain.** Danh sách hiện tại hơn 370.000, nên phần nặng bắt buộc phải lọc ở edge. `config.env` phản ánh đúng sự phân chia này: `EDGE_GROUPS` nhận ads-tracking/privacy/malware, `GATEWAY_GROUPS` chỉ nhận malware.
+
+**Allowlist phải đặt ở cả hai tầng.** Gateway gỡ false positive bằng thứ tự policy (Allow nằm trên Block); edge gỡ bằng `rules/custom_allowlists.txt`. Hai cơ chế khác nhau, không biết đến nhau. Thêm vào một nơi thôi thì tầng còn lại vẫn chặn.
+
+**`X-Blocked` cho biết tầng nào chặn.** Response có header đó là edge chặn; không có mà vẫn hỏng là Gateway chặn.
