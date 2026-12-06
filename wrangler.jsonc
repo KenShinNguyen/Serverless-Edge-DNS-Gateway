@@ -25,6 +25,14 @@
   // request của người dùng. ruleSnapshotManager đã tự revalidate R2 mỗi 5 phút
   // theo request. Việc build và publish rules do GitHub Actions lo.
   "vars": {
+    // Khối này là nguồn chân lý: mỗi `wrangler deploy` GHI ĐÈ toàn bộ biến
+    // thường của Worker. Secret (wrangler secret put) thì sống sót, biến
+    // thường đặt tay trên dashboard thì không — nên bất cứ biến nào cần tồn
+    // tại lâu dài đều phải nằm ở đây, không phải trên dashboard.
+    //
+    // UPSTREAM_PRIMARY, DOH_TOKEN, DOH_ACCESS_TOKEN KHÔNG nằm ở đây: chúng là
+    // bí mật, đặt bằng `wrangler secret put`.
+    "GATEWAY_REQUIRED": "true",
     "ECS_MODE": "selective",
     "UPSTREAM_ECS": "https://dns.google/dns-query",
     "UPSTREAM_ECS_FALLBACK": "https://dns11.quad9.net/dns-query",
