@@ -11,7 +11,7 @@ const ruleSnapshotManager = new RuleSnapshotManager();
 
 // ==================== CONFIG ====================
 // Upstreams are meant to be configured per-deployment via environment
-// variables (Cloudflare Pages > Settings > Environment variables):
+// variables (Workers > Settings > Variables and Secrets):
 //   UPSTREAM_PRIMARY, UPSTREAM_FALLBACK, UPSTREAM_GEO_BYPASS
 // Never commit a personal Cloudflare Gateway URL here — this repo is public,
 // and anyone who forks it would route their DNS traffic through your account.
@@ -75,7 +75,7 @@ let ECS_ALLOWLIST = new Set(DEFAULT_ECS_ALLOWLIST);
 const ECS_PREFIX_V4 = 24;
 const ECS_PREFIX_V6 = 48;
 
-// Block query types early to save Cloudflare Pages requests
+// Block query types early to save Workers requests
 let BLOCK_ANY = false;    // TYPE 255 — ANY queries
 let BLOCK_AAAA = false;   // TYPE 28  — IPv6 queries
 let BLOCK_PTR = false;    // TYPE 12  — Reverse DNS
@@ -1254,8 +1254,8 @@ export default {
   }
 }
 
-// Internal helpers exposed for the test suite in test/. Cloudflare Pages only
-// looks at the onRequest* exports, so this is inert at runtime.
+// Internal helpers exposed for the test suite in test/. The Workers runtime
+// only calls the default export's fetch(), so this is inert at runtime.
 export const __internals = {
   skipName,
   skipQuestions,
