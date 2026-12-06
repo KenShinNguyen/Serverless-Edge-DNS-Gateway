@@ -44,7 +44,7 @@ A secure, high-performance DNS-over-HTTPS (DoH) proxy running on Cloudflare's gl
 
 ## ⚙️ Configuration
 
-Per-deployment settings (upstreams, access token, CORS) are read from **environment variables** — set them in Cloudflare Pages under **Settings > Environment variables**, then redeploy. Feature toggles (adblock, ECS, query-type filtering) remain at the top of [functions/[[path]].js](functions/[[path]].js).
+Per-deployment settings (upstreams, access token, CORS) are read from **environment variables** — set them in Cloudflare Pages under **Settings > Environment variables**, then redeploy. Feature toggles (adblock, ECS, query-type filtering) remain at the top of [src/index.ts](src/index.ts).
 
 ### Environment Variables
 
@@ -169,7 +169,7 @@ Device ──DoH──▶ Pages Function (Layer 1: ads/tracking ~1M domains, ECS
 
 ## 🧪 Development
 
-The whole DNS layer in [functions/[[path]].js](functions/[[path]].js) is a hand-written wire-format parser and serializer, so it ships with a test suite. There is nothing to install — the repo stays build-free so Cloudflare Pages can deploy it straight from the root, and Node's own test runner (Node 18+) is all that is needed:
+The whole DNS layer in [src/index.ts](src/index.ts) is a hand-written wire-format parser and serializer, so it ships with a test suite. Install dependencies once, then run Node's own test runner:
 
 ```bash
 node --test 'test/*.test.mjs'
