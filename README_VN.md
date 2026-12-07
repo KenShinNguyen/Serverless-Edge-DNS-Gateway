@@ -49,6 +49,8 @@ Các cài đặt theo từng deployment (upstream, token, CORS) được đọc 
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | URL máy chủ phân giải chính. |
 | `UPSTREAM_FALLBACK` | `https://dns.google/dns-query` | Máy chủ dự phòng (nên dùng *nhà cung cấp khác* để failover có ý nghĩa thật sự). |
 | `UPSTREAM_GEO_BYPASS`| `https://dns.mullvad.net/dns-query` | Dùng khi máy chủ chính trả về loopback (127.0.0.1). |
+| `UPSTREAM_NEXTDNS` | *(trống, tắt)* | URL hồ sơ NextDNS (vd. `https://dns.nextdns.io/<id>`). Truy vấn thuộc `NEXTDNS_DOMAINS` được gửi tới đây để áp dụng bộ chặn của hồ sơ; nếu NextDNS lỗi sẽ quay về đường thường. Chạy được cả ở chế độ Gateway. Đặt bằng **secret**. |
+| `NEXTDNS_DOMAINS` | Các tên miền YouTube + Reddit | Danh sách tên miền, ngăn bằng dấu phẩy (gồm cả tên miền con), được gửi tới `UPSTREAM_NEXTDNS`. |
 | `DOH_TOKEN` | *(trống)* | Token truy cập tuỳ chọn. Khi đặt, mọi endpoint yêu cầu token trong path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. Path không có token trả về 404. |
 | `CORS_ORIGIN` | *(trống)* | Origin CORS tuỳ chọn. DoH gốc của trình duyệt/hệ điều hành **không** cần CORS; chỉ đặt `*` nếu bạn muốn website bên ngoài truy vấn endpoint qua JavaScript. |
 | `DEBUG_ENABLED` | *(trống)* | Đặt `true` để bật endpoint `/debug`. |

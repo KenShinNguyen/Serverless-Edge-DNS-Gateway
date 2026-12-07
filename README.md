@@ -53,6 +53,8 @@ Per-deployment settings (upstreams, access token, CORS) are read from **environm
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | Main resolver URL. |
 | `UPSTREAM_FALLBACK` | `https://dns.google/dns-query` | Backup resolver (use a *different* provider so failover actually helps). |
 | `UPSTREAM_GEO_BYPASS`| `https://dns.mullvad.net/dns-query` | Used when upstream returns loopback (127.0.0.1). |
+| `UPSTREAM_NEXTDNS` | *(empty, off)* | NextDNS profile URL (e.g. `https://dns.nextdns.io/<id>`). Queries for `NEXTDNS_DOMAINS` go here so the profile's blocking applies; falls back to the normal path if NextDNS fails. Works in Gateway mode too. Set as a **secret**. |
+| `NEXTDNS_DOMAINS` | YouTube + Reddit domains | Comma-separated domains (subdomains included) routed to `UPSTREAM_NEXTDNS`. |
 | `DOH_TOKEN` | *(empty)* | Optional access token. When set, all endpoints require it as a path segment: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. Untokened paths return 404. |
 | `CORS_ORIGIN` | *(empty)* | Optional CORS origin. Native browser/OS DoH does **not** need CORS; set `*` only if you want websites to query the endpoint via JavaScript. |
 | `DEBUG_ENABLED` | *(empty)* | Set `true` to enable the `/debug` endpoint. |
