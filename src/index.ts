@@ -32,6 +32,18 @@ let UPSTREAM_ECS = 'https://dns.google/dns-query';
 let UPSTREAM_ECS_FALLBACK = 'https://dns11.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS = 'https://dns10.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS_FALLBACK = 'https://dns.quad9.net/dns-query';
+// Per-domain NextDNS route (env: UPSTREAM_NEXTDNS, NEXTDNS_DOMAINS). When
+// UPSTREAM_NEXTDNS is set, queries for the listed domains and their subdomains
+// go to that NextDNS profile instead of the normal path, so the profile's own
+// blocking applies to them. Off when UPSTREAM_NEXTDNS is empty. The URL carries
+// a personal profile ID: set it with `wrangler secret put`, never commit it.
+let UPSTREAM_NEXTDNS = '';
+const DEFAULT_NEXTDNS_DOMAINS = [
+  'youtube.com', 'youtu.be', 'ytimg.com', 'googlevideo.com',
+  'youtubei.googleapis.com', 'youtube-nocookie.com',
+  'reddit.com', 'redd.it', 'redditmedia.com', 'redditstatic.com'
+];
+let NEXTDNS_DOMAINS = new Set(DEFAULT_NEXTDNS_DOMAINS);
 let GEO_BYPASS_MODE = 'allowlist'; // 'allowlist' | 'disabled' | 'legacy-loopback'
 let GEO_BYPASS_ALLOWLIST = new Set();
 const UPSTREAM_TIMEOUT = 5000;
@@ -103,6 +115,8 @@ function applyEnvConfig(env) {
   if (env.UPSTREAM_ECS_FALLBACK) UPSTREAM_ECS_FALLBACK = env.UPSTREAM_ECS_FALLBACK;
   if (env.UPSTREAM_GEO_BYPASS) UPSTREAM_GEO_BYPASS = env.UPSTREAM_GEO_BYPASS;
   if (env.UPSTREAM_GEO_BYPASS_FALLBACK) UPSTREAM_GEO_BYPASS_FALLBACK = env.UPSTREAM_GEO_BYPASS_FALLBACK;
+  if (isNextDnsLocation(env.UPSTREAM_NEXTDNS)) UPSTREAM_NEXTDNS = env.UPSTREAM_NEXTDNS;
+  if (env.NEXTDNS_DOMAINS) NEXTDNS_DOMAINS = new Set(env.NEXTDNS_DOMAINS.split(',').map(v => v.trim().toLowerCase()).filter(Boolean));
   if (env.GEO_BYPASS_MODE) GEO_BYPASS_MODE = env.GEO_BYPASS_MODE;
   if (env.GEO_BYPASS_ALLOWLIST) GEO_BYPASS_ALLOWLIST = new Set(env.GEO_BYPASS_ALLOWLIST.split(',').map(v => v.trim().toLowerCase()).filter(Boolean));
   if (env.DOH_TOKEN || env.DOH_ACCESS_TOKEN) DOH_TOKEN = env.DOH_TOKEN || env.DOH_ACCESS_TOKEN;
@@ -161,6 +175,31 @@ function isEcsAllowedDomain(domain) {
   let candidate = domain.toLowerCase();
   while (true) {
     if (ECS_ALLOWLIST.has(candidate)) return true;
+    const dot = candidate.indexOf('.');
+    if (dot === -1) return false;
+    candidate = candidate.slice(dot + 1);
+  }
+}
+
+// Only an https NextDNS endpoint is accepted, so a typo cannot send queries
+// to an arbitrary host.
+function isNextDnsLocation(value) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' &&
+      /(^|\.)nextdns\.io$/.test(url.hostname) &&
+      !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function isNextDnsDomain(domain) {
+  if (!UPSTREAM_NEXTDNS || !domain || NEXTDNS_DOMAINS.size === 0) return false;
+  let candidate = domain.toLowerCase();
+  while (true) {
+    if (NEXTDNS_DOMAINS.has(candidate)) return true;
     const dot = candidate.indexOf('.');
     if (dot === -1) return false;
     candidate = candidate.slice(dot + 1);
@@ -845,6 +884,7 @@ function buildRedirectResponse(originalQuery, upstreamResponse, targetDomain) {
 // ghi: mục đích là chẩn đoán cấu hình, không phải nhật ký. Không chứa truy vấn
 // của người dùng, và location luôn được che bằng maskUpstream.
 let lastGatewayFailure = null;
+let lastNextDnsFailure = null;
 
 function recordGatewayFailure(location, error) {
   lastGatewayFailure = {
@@ -1043,6 +1083,23 @@ async function handleDNSQuery(request, context) {
         });
       }
 
+      // NextDNS route: the original query (no ECS) goes to the NextDNS profile.
+      // If NextDNS fails, fall through to the normal path so the site still
+      // resolves, just without the profile's filtering.
+      if (isNextDnsDomain(domain)) {
+        try {
+          const data = await forwardQuery(query, UPSTREAM_NEXTDNS, true);
+          return new Response(data, {
+            headers: dnsHeaders(cors, data, { 'X-Upstream': 'NextDNS' })
+          });
+        } catch (error) {
+          lastNextDnsFailure = {
+            error: error instanceof Error ? error.message : String(error),
+            at: new Date().toISOString()
+          };
+        }
+      }
+
       // DNS redirect: HTTPS (TYPE 65) must not leak the original target's
       // ipv4hint/ipv6hint. Return NODATA so the client falls back to A/AAAA
       // resolution for the rewritten target instead of bypassing the redirect.
@@ -1148,6 +1205,7 @@ async function handleRequest(request, context) {
         geoBypass: maskUpstream(UPSTREAM_GEO_BYPASS)
       },
       gatewayFailure: lastGatewayFailure,
+      nextDns: { enabled: !!UPSTREAM_NEXTDNS, upstream: UPSTREAM_NEXTDNS ? new URL(UPSTREAM_NEXTDNS).hostname : null, domains: NEXTDNS_DOMAINS.size, lastFailure: lastNextDnsFailure },
       adBlock: { enabled: AD_BLOCK_ENABLED, blocklist: adBlocklist.size, allowlist: adAllowlist.size, lastFetch: blocklistLastFetch ? new Date(blocklistLastFetch).toISOString() : 'never' },
       ecs: {
         enabled: ECS_INJECTION_ENABLED,
@@ -1271,6 +1329,8 @@ export const __internals = {
   isDomainBlocked,
   isDomainPrivate,
   isGeoBypassDomain,
+  isNextDnsDomain,
+  isNextDnsLocation,
   forwardGeoBypass,
   getBundledRuleCounts: () => ({ privateTld: privateTlds.size, redirect: redirectRules.size, geoBypass: geoBypassDomains.size }),
   isFallbackDomainBlocked,
