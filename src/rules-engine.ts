@@ -209,9 +209,7 @@ export class RuleSnapshotManager {
         return;
       }
 
-      const buffer = await this.fetchImmutableBinary(bucket, manifest.key, manifest.sha256, manifest.rules);
-      const validated = validateEdnsV1Buffer(buffer);
-      const nextTable = new ZeroCopyRuleTable(validated.bytes);
+      const nextTable = await this.loadTable(bucket, manifest.key, manifest.sha256, manifest.rules);
       this.active = {
         version: manifest.version,
         sha256: manifest.sha256,
@@ -228,29 +226,23 @@ export class RuleSnapshotManager {
     }
   }
 
-  private async verifySnapshot(
-    buffer: ArrayBuffer,
-    sha256: string,
-    expectedRules: number
-  ): Promise<void> {
-    const digest = await crypto.subtle.digest("SHA-256", buffer);
-    const actualHex = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    if (actualHex !== sha256) throw new Error("Rule binary SHA-256 mismatch");
-
-    const validated = validateEdnsV1Buffer(buffer);
-    if (validated.count !== expectedRules) {
-      throw new Error(`Rule count mismatch: manifest=${expectedRules}, binary=${validated.count}`);
-    }
-  }
-
-  private async fetchImmutableBinary(
+  // Chi phí CPU lúc cold start là thứ giới hạn ở đây: gói Workers Free chỉ cho
+  // 10 ms CPU mỗi request, và request đầu tiên của một isolate mới phải nạp cả
+  // snapshot (~8–9 MB). Trước đây mỗi lần nạp băm SHA-256 toàn bộ file (kể cả
+  // khi lấy từ Cache API) và duyệt kiểm tra cấu trúc ba lần — đo được 15–20 ms.
+  //
+  // Giờ:
+  //   - Cấu trúc chỉ được kiểm một lần, bên trong constructor của bảng.
+  //   - SHA-256 chỉ băm khi đọc từ R2, tức một lần cho mỗi phiên bản ở mỗi
+  //     colo. Bản trong Cache API chỉ được ghi SAU khi đã khớp digest, và khoá
+  //     cache chứa chính SHA đó, nên một cache hit không cần băm lại; nó vẫn
+  //     phải qua kiểm tra cấu trúc và số rule.
+  private async loadTable(
     bucket: R2Bucket,
     key: string,
     sha256: string,
     expectedRules: number
-  ): Promise<ArrayBuffer> {
+  ): Promise<ZeroCopyRuleTable> {
     const cacheKey = new Request(`https://r2-rules.internal/compiled/rules-${sha256}.bin`);
     const cacheStorage =
       typeof caches !== "undefined"
@@ -261,10 +253,8 @@ export class RuleSnapshotManager {
     if (edgeCache) {
       const cached = await edgeCache.match(cacheKey);
       if (cached) {
-        const cachedBuffer = await cached.arrayBuffer();
         try {
-          await this.verifySnapshot(cachedBuffer, sha256, expectedRules);
-          return cachedBuffer;
+          return buildTable(await cached.arrayBuffer(), expectedRules);
         } catch {
           try { await edgeCache.delete(cacheKey); } catch { /* best-effort cache repair */ }
         }
@@ -275,7 +265,8 @@ export class RuleSnapshotManager {
     if (!object) throw new Error(`Missing R2 rule binary: ${key}`);
     const buffer = await object.arrayBuffer();
     // Digest, format and count are verified BEFORE cache.put.
-    await this.verifySnapshot(buffer, sha256, expectedRules);
+    if ((await sha256Hex(buffer)) !== sha256) throw new Error("Rule binary SHA-256 mismatch");
+    const table = buildTable(buffer, expectedRules);
 
     if (edgeCache) {
       await edgeCache.put(
@@ -289,6 +280,21 @@ export class RuleSnapshotManager {
       );
     }
 
-    return buffer;
+    return table;
   }
+}
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", buffer));
+  let hex = "";
+  for (let i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+function buildTable(buffer: ArrayBuffer, expectedRules: number): ZeroCopyRuleTable {
+  const table = new ZeroCopyRuleTable(buffer);
+  if (table.ruleCount !== expectedRules) {
+    throw new Error(`Rule count mismatch: manifest=${expectedRules}, binary=${table.ruleCount}`);
+  }
+  return table;
 }

@@ -33,11 +33,16 @@
     // UPSTREAM_PRIMARY, DOH_TOKEN, DOH_ACCESS_TOKEN KHÔNG nằm ở đây: chúng là
     // bí mật, đặt bằng `wrangler secret put`.
     "GATEWAY_REQUIRED": "true",
+    // Gateway lỗi hết thì phân giải qua 1.1.1.2 thay vì SERVFAIL toàn bộ.
+    "GATEWAY_FAIL_OPEN": "true",
     "ECS_MODE": "selective",
     "UPSTREAM_ECS": "https://dns.google/dns-query",
     "UPSTREAM_ECS_FALLBACK": "https://dns11.quad9.net/dns-query",
     "BLOCK_AAAA": "false",
-    "BLOCK_HTTPS": "false",
+    // NODATA cho bản ghi HTTPS (type 65): mỗi lượt mở trang hỏi A + AAAA +
+    // HTTPS, nên chặn sớm type 65 tiết kiệm khoảng 1/3 hạn mức 100k/ngày.
+    // Đánh đổi: mất gợi ý HTTP/3 và ECH qua DNS; trang vẫn mở bình thường.
+    "BLOCK_HTTPS": "true",
     "BLOCK_ANY": "true",
     "BLOCK_PRIVATE_TLD": "true",
     "GEO_BYPASS_MODE": "allowlist"

@@ -91,3 +91,53 @@ test('gateway mode with R2 binding: falls back to the second Gateway location, n
   // bắt buộc.
   assert.deepEqual(calls, [[PRIMARY, 'manual', original], [FALLBACK, 'manual', original]]);
 });
+
+test('gateway fail-open: when every Gateway location fails, 1.1.1.2 answers instead of SERVFAIL', async t => {
+  const worker = await loadWorker();
+  const env = {
+    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
+    GATEWAY_REQUIRED: 'true',
+    GATEWAY_FAIL_OPEN: 'true',
+    UPSTREAM_PRIMARY: PRIMARY,
+    UPSTREAM_FALLBACK: FALLBACK
+  };
+  const calls = [];
+  const original = query({ questions: [{ name: 'example.com', type: 1 }] });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(url);
+    if (url.includes('cloudflare-gateway.com')) throw new Error('gateway down');
+    const answer = new Uint8Array(options.body.slice(0));
+    answer[2] |= 0x80;
+    return new Response(answer);
+  });
+
+  const result = await call(worker, '/dns-query', env, {
+    method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
+  });
+  assert.equal(rcodeOf(await result.arrayBuffer()), 0);
+  assert.deepEqual(calls, [PRIMARY, FALLBACK, 'https://security.cloudflare-dns.com/dns-query']);
+
+  // Lớp chặn ở edge vẫn chạy trước, không phụ thuộc Gateway.
+  calls.length = 0;
+  const blocked = await call(worker, '/dns-query', env, {
+    method: 'POST', body: query({ questions: [{ name: 'ads.example', type: 1 }] })
+  });
+  assert.equal(rcodeOf(await blocked.arrayBuffer()), 3);
+  assert.deepEqual(calls, []);
+});
+
+test('gateway fail-open falls through to Quad9, then SERVFAIL when everything is down', async t => {
+  const worker = await loadWorker();
+  const env = {
+    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
+    GATEWAY_REQUIRED: 'true',
+    GATEWAY_FAIL_OPEN: 'true',
+    UPSTREAM_PRIMARY: PRIMARY
+  };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url) => { calls.push(url); throw new Error('down'); });
+
+  const result = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
+  assert.equal(rcodeOf(await result.arrayBuffer()), 2);
+  assert.deepEqual(calls, [PRIMARY, 'https://security.cloudflare-dns.com/dns-query', 'https://dns.quad9.net/dns-query']);
+});
