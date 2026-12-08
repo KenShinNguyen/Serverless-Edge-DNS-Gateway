@@ -141,3 +141,35 @@ test('gateway fail-open falls through to Quad9, then SERVFAIL when everything is
   assert.equal(rcodeOf(await result.arrayBuffer()), 2);
   assert.deepEqual(calls, [PRIMARY, 'https://security.cloudflare-dns.com/dns-query', 'https://dns.quad9.net/dns-query']);
 });
+
+test('gateway fail-open with GATEWAY_FAIL_OPEN_UPSTREAM sends everything to that resolver only', async t => {
+  const worker = await loadWorker();
+  const NEXTDNS = 'https://doh3.dns.nextdns.io/abc123';
+  const env = {
+    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
+    GATEWAY_REQUIRED: 'true',
+    GATEWAY_FAIL_OPEN: 'true',
+    GATEWAY_FAIL_OPEN_UPSTREAM: NEXTDNS,
+    UPSTREAM_PRIMARY: PRIMARY
+  };
+  const calls = [];
+  let nextDnsUp = true;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(url);
+    if (url === PRIMARY) throw new Error('gateway down');
+    if (!nextDnsUp) throw new Error('down');
+    const answer = new Uint8Array(options.body.slice(0));
+    answer[2] |= 0x80;
+    return new Response(answer);
+  });
+
+  const ok = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
+  assert.equal(rcodeOf(await ok.arrayBuffer()), 0);
+  assert.deepEqual(calls, [PRIMARY, NEXTDNS]);
+
+  calls.length = 0;
+  nextDnsUp = false;
+  const failed = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
+  assert.equal(rcodeOf(await failed.arrayBuffer()), 2);
+  assert.deepEqual(calls, [PRIMARY, NEXTDNS], 'no public resolver after the configured one');
+});
