@@ -33,7 +33,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | :--- | :--- | :--- |
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** In Gateway mode it must be `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | In Gateway mode it is used only if it is also a Gateway location. |
-| `GATEWAY_REQUIRED` | `true` (wrangler) | Forces every query through Gateway; a broken Gateway config means SERVFAIL. |
+| `GATEWAY_REQUIRED` | `true` (wrangler) | Ordinary queries go only through Gateway, never a public resolver. Two deliberate exceptions: `NEXTDNS_DOMAINS` go to NextDNS, and with `GATEWAY_FAIL_OPEN=true` a failing Gateway hands over to the fail-open resolver. |
 | `GATEWAY_FAIL_OPEN` | `true` (wrangler) | When every Gateway location fails, resolve through `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, e.g. a NextDNS profile; when set it is the only resolver used) — unset: 1.1.1.2 then Quad9 — instead of SERVFAIL. Set `false` for strict fail-closed. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstreams for ECS-eligible domains. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
@@ -47,6 +47,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. Enabling `BLOCK_HTTPS` cuts roughly a third of requests (at the cost of DNS-delivered HTTP/3/ECH hints). |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN for `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(empty)* | Only needed when a website calls the endpoint from JavaScript. |
+| *(fixed)* | 2 s / upstream, 4.5 s / query, ≤ 4 KB, 1 question | Time and size limits; out of time → SERVFAIL, malformed → 400/413. |
 | `DEBUG_ENABLED` | *(empty)* | `true` enables `/debug`. |
 
 > [!WARNING]

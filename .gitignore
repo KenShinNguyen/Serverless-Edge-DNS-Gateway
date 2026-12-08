@@ -10,3 +10,7 @@ Thumbs.db
 # Đầu ra tạm của update_lists.sh khi chạy tay ngoài GitHub Actions
 *.tmp
 *.sorted
+
+# Python bytecode (sinh ra khi chạy test/script)
+__pycache__/
+*.pyc
