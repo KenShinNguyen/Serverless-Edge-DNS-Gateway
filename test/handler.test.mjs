@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { query, response, record, counts, rcodeOf } from './helpers.mjs';
+import { query, response, record, counts, rcodeOf, makeRulesBucket } from './helpers.mjs';
 
 // Each case gets a fresh module instance: upstream config and the "lists have
 // been fetched" flag both live in module scope and are applied exactly once.
@@ -9,21 +9,18 @@ async function loadWorker() {
   return (await import(`../src/index.ts?case=${instance++}`)).default;
 }
 
-const RULES = {
-  '/rules/blocklists.txt': 'ads.example\ntracker.example\n',
-  '/rules/allowlists.txt': 'good.ads.example\n',
-  '/rules/private_tlds.txt': 'lan\n',
-  '/rules/redirect_rules.txt': 'old.example new.example\n',
-  '/rules/mullvad_upstream.txt': 'github.com\n'
-};
+// Every request gets the R2 rules binding production has; the large text-list
+// path no longer exists.
+const RULES_BUCKET = await makeRulesBucket({
+  block: ['ads.example', 'tracker.example'],
+  allow: ['good.ads.example']
+});
 
-/** Stub global fetch: serve the rule files locally, route the rest to `upstream`. */
+/** Stub global fetch: record every upstream call and route it to `upstream`. */
 function stubFetch(upstream) {
   const calls = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
-    const path = new URL(url).pathname;
-    if (path in RULES) return new Response(RULES[path], { status: 200 });
     calls.push({ url, body: init?.body });
     return upstream(url, init);
   };
@@ -40,7 +37,7 @@ async function call(worker, path, { method = 'POST', body, env = {} } = {}) {
     body,
     headers: { 'CF-Connecting-IP': '203.0.113.9' }
   });
-  return worker.fetch(request, env, { waitUntil() {} });
+  return worker.fetch(request, { RULES_BUCKET, ...env }, { waitUntil() {} });
 }
 
 const okUpstream = (buf) => async () => new Response(buf, { status: 200 });
@@ -115,7 +112,6 @@ test('a failing primary upstream falls over to the secondary', async () => {
   const seen = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
-    if (new URL(url).pathname in RULES) return new Response(RULES[new URL(url).pathname], { status: 200 });
     seen.push(new URL(url).hostname);
     if (seen.length === 1) throw new Error('primary down');
     return new Response(answer, { status: 200 });
@@ -147,7 +143,6 @@ test('a loopback answer is re-resolved through the geo-bypass upstream', async (
   const hosts = [];
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === 'string' ? input : input.url);
-    if (url.pathname in RULES) return new Response(RULES[url.pathname], { status: 200 });
     hosts.push(url.hostname);
     return new Response(hosts.length === 1 ? blocked : real, { status: 200 });
   };
@@ -224,8 +219,7 @@ test('/debug is off unless DEBUG_ENABLED is set, and never prints an upstream in
   assert.equal(res.status, 200);
   assert.ok(!JSON.stringify(body).includes('abcdef123'), 'the Gateway account slug stays masked');
   assert.equal(body.upstreams.primary, 'https://abc***.cloudflare-gateway.com/dns-query');
-  assert.equal(body.adBlock.blocklist, 2);
-  assert.equal(body.adBlock.allowlist, 1);
+  assert.equal(body.r2Snapshot.ruleCount, 3);
   assert.equal(body.privateTld.entries, 3);
   assert.equal(body.dnsRedirect.rules, 16);
   assert.equal(body.geoBypass.entries, 1);
@@ -279,30 +273,3 @@ test('CORS_ORIGIN adds the header to preflight and to answers', async () => {
   assert.equal(answer.headers.get('access-control-allow-origin'), 'https://app.example');
 });
 
-test('an unreachable blocklist leaves the previously loaded list in place', async () => {
-  const worker = await loadWorker();
-  const answer = response({ answers: [record({ ttl: 300, rdata: [93, 184, 216, 34] })] });
-
-  // First request populates the lists.
-  stubFetch(okUpstream(answer));
-  const blocked = await call(worker, '/dns-query', { body: query({ questions: [{ name: 'ads.example', type: 1 }] }) });
-  assert.equal(blocked.headers.get('x-blocked'), 'ads.example');
-
-  // Now the rule files start failing. Refresh runs in the background, so drive
-  // it directly and wait for it before re-querying.
-  let refresh;
-  globalThis.fetch = async (input) => {
-    const url = new URL(typeof input === 'string' ? input : input.url);
-    if (url.pathname in RULES) return new Response('gone', { status: 500 });
-    return new Response(answer, { status: 200 });
-  };
-  await worker.fetch(
-    new Request('https://dns.example.workers.dev/dns-query', { method: 'OPTIONS' }),
-    {},
-    { waitUntil(p) { refresh = p; } }
-  );
-
-  const again = await call(worker, '/dns-query', { body: query({ questions: [{ name: 'ads.example', type: 1 }] }) });
-  await refresh;
-  assert.equal(again.headers.get('x-blocked'), 'ads.example', 'a stale list still blocks; an empty one would not');
-});

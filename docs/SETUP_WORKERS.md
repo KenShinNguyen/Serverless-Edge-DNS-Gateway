@@ -8,7 +8,7 @@ Thứ tự dưới đây có chủ ý: mỗi bước kiểm chứng được nga
 
 ## 0. Những gì code đã lo
 
-Không cần đụng tới: parser DNS wire-format, engine rule nhị phân, pipeline build blocklist, publish lên R2 kèm rollback, và 158 test. Chúng chạy tự động qua GitHub Actions.
+Không cần đụng tới: parser DNS wire-format, engine rule nhị phân, pipeline build blocklist, publish lên R2 kèm rollback, và bộ test tự động. Chúng chạy tự động qua GitHub Actions.
 
 ## 1. Bucket R2
 

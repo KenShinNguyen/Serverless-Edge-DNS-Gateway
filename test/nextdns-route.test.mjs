@@ -1,19 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { query, response, record, rcodeOf } from './helpers.mjs';
+import { query, response, record, rcodeOf, makeRulesBucket } from './helpers.mjs';
 
 let instance = 0;
 async function loadWorker() {
   return (await import(`../src/index.ts?nextdns=${instance++}`)).default;
 }
 
-const RULES = {
-  '/rules/blocklists.txt': 'ads.example\n',
-  '/rules/allowlists.txt': '',
-  '/rules/private_tlds.txt': 'lan\n',
-  '/rules/redirect_rules.txt': '',
-  '/rules/mullvad_upstream.txt': ''
-};
+const RULES_BUCKET = await makeRulesBucket({ block: ['ads.example'] });
 
 const NEXTDNS = 'https://dns.nextdns.io/abc123';
 const GATEWAY = 'https://example-slug.cloudflare-gateway.com/dns-query';
@@ -22,8 +16,6 @@ function stubFetch(upstream) {
   const calls = [];
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
-    const path = new URL(url).pathname;
-    if (path in RULES) return new Response(RULES[path], { status: 200 });
     calls.push({ url, body: init?.body });
     return upstream(url, init);
   };
@@ -36,7 +28,7 @@ async function call(worker, name, env) {
     body: query({ questions: [{ name, type: 1 }] }),
     headers: { 'CF-Connecting-IP': '203.0.113.9' }
   });
-  return worker.fetch(request, env, { waitUntil() {} });
+  return worker.fetch(request, { RULES_BUCKET, ...env }, { waitUntil() {} });
 }
 
 const answer = () => response({ answers: [record({ ttl: 120, rdata: [93, 184, 216, 34] })] });
