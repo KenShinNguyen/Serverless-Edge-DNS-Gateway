@@ -34,7 +34,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** In Gateway mode it must be `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | In Gateway mode it is used only if it is also a Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Forces every query through Gateway; a broken Gateway config means SERVFAIL. |
-| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | When every Gateway location fails, resolve through `GATEWAY_FAIL_OPEN_UPSTREAM` (default 1.1.1.2, malware-filtering) then Quad9 instead of SERVFAIL. Set `false` for strict fail-closed. |
+| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | When every Gateway location fails, resolve through `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, e.g. a NextDNS profile; when set it is the only resolver used) — unset: 1.1.1.2 then Quad9 — instead of SERVFAIL. Set `false` for strict fail-closed. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstreams for ECS-eligible domains. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
 | `ECS_ALLOWLIST` | major CDNs | Comma-separated suffixes. |
@@ -44,7 +44,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Domains sent to NextDNS. |
 | `DOH_TOKEN` | *(empty)* | **Secret.** When set, every route needs the token in the path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
 | `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health` and `/dns-query` (used by the CI health check). |
-| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `true` | Answer NODATA at the edge. `BLOCK_HTTPS` cuts roughly a third of requests (at the cost of DNS-delivered HTTP/3/ECH hints). |
+| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. Enabling `BLOCK_HTTPS` cuts roughly a third of requests (at the cost of DNS-delivered HTTP/3/ECH hints). |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN for `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(empty)* | Only needed when a website calls the endpoint from JavaScript. |
 | `DEBUG_ENABLED` | *(empty)* | `true` enables `/debug`. |

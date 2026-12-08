@@ -34,7 +34,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** Ở chế độ Gateway phải là `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | Ở chế độ Gateway chỉ được dùng nếu cũng là một Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Bắt buộc mọi truy vấn đi qua Gateway; sai cấu hình Gateway = SERVFAIL. |
-| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Khi mọi Gateway location lỗi, phân giải qua `GATEWAY_FAIL_OPEN_UPSTREAM` (mặc định 1.1.1.2, có lọc malware) rồi Quad9 thay vì SERVFAIL. Đặt `false` để giữ fail-closed tuyệt đối. |
+| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Khi mọi Gateway location lỗi, phân giải qua `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, vd. hồ sơ NextDNS; khi đặt thì chỉ dùng duy nhất resolver này) — chưa đặt thì 1.1.1.2 rồi Quad9 — thay vì SERVFAIL. Đặt `false` để giữ fail-closed tuyệt đối. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstream cho domain đủ điều kiện ECS. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
 | `ECS_ALLOWLIST` | các CDN lớn | Danh sách hậu tố, ngăn bằng dấu phẩy. |
@@ -44,7 +44,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Danh sách domain gửi tới NextDNS. |
 | `DOH_TOKEN` | *(trống)* | **Secret.** Khi đặt, mọi route cần token trong path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
 | `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health` và `/dns-query` (dùng bởi healthcheck CI). |
-| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `true` | Trả NODATA ngay tại edge. `BLOCK_HTTPS` giảm khoảng 1/3 số request (đổi lại mất gợi ý HTTP/3/ECH qua DNS). |
+| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Bật `BLOCK_HTTPS` giảm khoảng 1/3 số request (đổi lại mất gợi ý HTTP/3/ECH qua DNS). |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN cho `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(trống)* | Chỉ cần khi website gọi endpoint bằng JavaScript. |
 | `DEBUG_ENABLED` | *(trống)* | `true` để bật `/debug`. |

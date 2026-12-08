@@ -778,6 +778,16 @@ let lastGatewayFailure = null;
 // Số truy vấn đã được phục vụ qua đường fail-open trong isolate này (hiện ở /debug).
 let gatewayFailOpenCount = 0;
 
+function isHttpsUrl(value) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 function gatewayFailOpen(env) {
   return env?.GATEWAY_FAIL_OPEN === 'true';
 }
@@ -853,7 +863,13 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
     // Gateway sập hoặc cấu hình sai; lớp chặn quảng cáo ở edge vẫn áp dụng
     // vì nó chạy trước bước này. Truy vấn gốc được gửi đi, không chèn ECS.
     if (gatewayFailOpen(env)) {
-      for (const location of [env.GATEWAY_FAIL_OPEN_UPSTREAM || UPSTREAM_GATEWAY_FAIL_OPEN, UPSTREAM_GEO_BYPASS_FALLBACK]) {
+      // Khi GATEWAY_FAIL_OPEN_UPSTREAM được đặt, MỌI truy vấn fail-open chỉ đi
+      // tới đúng resolver đó (vd. một hồ sơ NextDNS) — không rơi tiếp sang
+      // resolver nào khác. Chưa đặt thì dùng 1.1.1.2 rồi Quad9.
+      const failOpenUpstreams = isHttpsUrl(env.GATEWAY_FAIL_OPEN_UPSTREAM)
+        ? [env.GATEWAY_FAIL_OPEN_UPSTREAM]
+        : [UPSTREAM_GATEWAY_FAIL_OPEN, UPSTREAM_GEO_BYPASS_FALLBACK];
+      for (const location of failOpenUpstreams) {
         try {
           const data = await forwardQuery(query, location);
           gatewayFailOpenCount++;
@@ -1092,7 +1108,11 @@ async function handleRequest(request, context) {
         geoBypass: maskUpstream(UPSTREAM_GEO_BYPASS)
       },
       gatewayFailure: lastGatewayFailure,
-      gatewayFailOpen: { enabled: gatewayFailOpen(context.env), servedInIsolate: gatewayFailOpenCount },
+      gatewayFailOpen: {
+        enabled: gatewayFailOpen(context.env),
+        upstream: isHttpsUrl(context.env?.GATEWAY_FAIL_OPEN_UPSTREAM) ? maskUpstream(context.env.GATEWAY_FAIL_OPEN_UPSTREAM) : 'default',
+        servedInIsolate: gatewayFailOpenCount
+      },
       nextDns: { enabled: !!UPSTREAM_NEXTDNS, upstream: UPSTREAM_NEXTDNS ? new URL(UPSTREAM_NEXTDNS).hostname : null, domains: NEXTDNS_DOMAINS.size, lastFailure: lastNextDnsFailure },
       adBlock: { enabled: AD_BLOCK_ENABLED },
       ecs: {
