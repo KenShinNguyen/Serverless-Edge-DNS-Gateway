@@ -32,6 +32,10 @@ let UPSTREAM_ECS = 'https://dns.google/dns-query';
 let UPSTREAM_ECS_FALLBACK = 'https://dns11.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS = 'https://dns10.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS_FALLBACK = 'https://dns.quad9.net/dns-query';
+// Dùng khi GATEWAY_FAIL_OPEN=true và mọi Gateway location đều lỗi. 1.1.1.2 là
+// resolver "Cloudflare for Families – malware", nên vẫn còn một lớp lọc bảo
+// mật cơ bản thay vì rơi thẳng về DNS không lọc. Ghi đè bằng GATEWAY_FAIL_OPEN_UPSTREAM.
+const UPSTREAM_GATEWAY_FAIL_OPEN = 'https://security.cloudflare-dns.com/dns-query';
 // Per-domain NextDNS route (env: UPSTREAM_NEXTDNS, NEXTDNS_DOMAINS). When
 // UPSTREAM_NEXTDNS is set, queries for the listed domains and their subdomains
 // go to that NextDNS profile instead of the normal path, so the profile's own
@@ -771,6 +775,12 @@ function buildRedirectResponse(originalQuery, upstreamResponse, targetDomain) {
 // ghi: mục đích là chẩn đoán cấu hình, không phải nhật ký. Không chứa truy vấn
 // của người dùng, và location luôn được che bằng maskUpstream.
 let lastGatewayFailure = null;
+// Số truy vấn đã được phục vụ qua đường fail-open trong isolate này (hiện ở /debug).
+let gatewayFailOpenCount = 0;
+
+function gatewayFailOpen(env) {
+  return env?.GATEWAY_FAIL_OPEN === 'true';
+}
 let lastNextDnsFailure = null;
 
 function recordGatewayFailure(location, error) {
@@ -835,6 +845,20 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
         // tới hai hướng xử lý hoàn toàn khác nhau. Chỉ lưu thông điệp lỗi và
         // location đã che, không bao giờ lưu nội dung truy vấn.
         recordGatewayFailure(location, error);
+      }
+    }
+    // Mọi Gateway location đều lỗi. Mặc định trả SERVFAIL (fail-closed). Với
+    // GATEWAY_FAIL_OPEN=true thì phân giải qua resolver công cộng có lọc
+    // malware (mặc định 1.1.1.2) để thiết bị không mất mạng hoàn toàn khi
+    // Gateway sập hoặc cấu hình sai; lớp chặn quảng cáo ở edge vẫn áp dụng
+    // vì nó chạy trước bước này. Truy vấn gốc được gửi đi, không chèn ECS.
+    if (gatewayFailOpen(env)) {
+      for (const location of [env.GATEWAY_FAIL_OPEN_UPSTREAM || UPSTREAM_GATEWAY_FAIL_OPEN, UPSTREAM_GEO_BYPASS_FALLBACK]) {
+        try {
+          const data = await forwardQuery(query, location);
+          gatewayFailOpenCount++;
+          return data;
+        } catch { /* thử resolver tiếp theo */ }
       }
     }
     return buildServfail(query);
@@ -1033,6 +1057,7 @@ async function handleRequest(request, context) {
       source_sha256: snapshot.sourceSha256,
       gateway_required: gatewayRequired(context.env),
       gateway_upstream_configured: isGatewayLocation(context.env?.UPSTREAM_PRIMARY),
+      gateway_fail_open: gatewayFailOpen(context.env),
       rules_source: rulesSource
     }, { status: ready ? 200 : 503, headers });
   }
@@ -1067,6 +1092,7 @@ async function handleRequest(request, context) {
         geoBypass: maskUpstream(UPSTREAM_GEO_BYPASS)
       },
       gatewayFailure: lastGatewayFailure,
+      gatewayFailOpen: { enabled: gatewayFailOpen(context.env), servedInIsolate: gatewayFailOpenCount },
       nextDns: { enabled: !!UPSTREAM_NEXTDNS, upstream: UPSTREAM_NEXTDNS ? new URL(UPSTREAM_NEXTDNS).hostname : null, domains: NEXTDNS_DOMAINS.size, lastFailure: lastNextDnsFailure },
       adBlock: { enabled: AD_BLOCK_ENABLED },
       ecs: {
