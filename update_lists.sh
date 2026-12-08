@@ -214,8 +214,8 @@ BLOCK_SHA256=$(sha256sum "$BLOCK_TMP" | cut -d ' ' -f 1)
   cat "$BLOCK_TMP"
 } > "$BLOCK_CANDIDATE"
 
-if (( $(wc -c < "$BLOCK_CANDIDATE") > MAX_PAGES_ASSET_BYTES )); then
-  echo "Blocklist exceeds the Cloudflare Pages 25 MiB asset limit." >&2
+if (( $(wc -c < "$BLOCK_CANDIDATE") > MAX_BLOCKLIST_BYTES )); then
+  echo "Blocklist vượt chốt kích thước 25 MiB (MAX_BLOCKLIST_BYTES) — nguồn upstream có thể hỏng." >&2
   exit 1
 fi
 

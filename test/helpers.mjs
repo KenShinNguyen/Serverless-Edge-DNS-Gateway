@@ -56,3 +56,39 @@ export const counts = (buf) => {
   const v = new Uint8Array(buf);
   return { qd: (v[4] << 8) | v[5], an: (v[6] << 8) | v[7], ns: (v[8] << 8) | v[9], ar: (v[10] << 8) | v[11] };
 };
+
+/** Build an EDNS-v1 rule binary from [domain, 'BLOCK'|'ALLOW'] pairs. */
+export function buildRuleBinary(entries) {
+  const sorted = [...entries].sort((a, b) => Buffer.from(a[0]).compare(Buffer.from(b[0])));
+  const pool = Buffer.concat(sorted.map(([domain]) => Buffer.from(domain, 'ascii')));
+  const count = sorted.length;
+  const out = new Uint8Array(16 + (count + 1) * 4 + pool.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, 0x534e4445, true);
+  view.setUint16(4, 1, true);
+  view.setUint32(8, count, true);
+  view.setUint32(12, pool.length, true);
+  let offset = 0;
+  for (let i = 0; i < count; i++) {
+    const [domain, action] = sorted[i];
+    view.setUint32(16 + i * 4, offset | (action === 'ALLOW' ? 0x40000000 : 0), true);
+    out.set(Buffer.from(domain, 'ascii'), 16 + (count + 1) * 4 + offset);
+    offset += domain.length;
+  }
+  view.setUint32(16 + count * 4, offset, true);
+  return out.buffer;
+}
+
+/** In-memory stand-in for the RULES_BUCKET R2 binding serving one snapshot. */
+export async function makeRulesBucket({ block = [], allow = [] } = {}) {
+  const entries = [...block.map(d => [d, 'BLOCK']), ...allow.map(d => [d, 'ALLOW'])];
+  const binary = buildRuleBinary(entries);
+  const sha256 = Buffer.from(await crypto.subtle.digest('SHA-256', binary)).toString('hex');
+  const key = `compiled/rules-${sha256}.bin`;
+  const manifest = { version: sha256, sha256, key, rules: entries.length, generatedAt: '2026-12-08T00:00:00.000Z' };
+  const objects = new Map([
+    ['compiled/latest.json', { json: async () => manifest }],
+    [key, { arrayBuffer: async () => binary }]
+  ]);
+  return { get: async (k) => objects.get(k) ?? null };
+}

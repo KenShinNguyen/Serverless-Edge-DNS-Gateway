@@ -1,8 +1,10 @@
 name: Compile and Publish Rules to R2
 
+# Không còn lịch cron riêng: "Update DNS Blocklists" dispatch workflow này
+# ngay sau mỗi lần cập nhật và chờ nó xong, nên lịch 6 giờ/lần ở đây chỉ
+# publish lại đúng snapshot vừa publish. Nhánh xử lý event `schedule` bên dưới
+# được giữ lại để thêm lại lịch chỉ cần một dòng.
 on:
-  schedule:
-    - cron: "15 */6 * * *"
   workflow_dispatch:
     inputs:
       action:

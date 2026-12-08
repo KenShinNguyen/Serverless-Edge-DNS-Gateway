@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { query, rcodeOf } from './helpers.mjs';
+import { query, rcodeOf, makeRulesBucket } from './helpers.mjs';
 
 // Các test này từng chạy trên functions/[[path]].js — runtime Pages cũ đã
 // không còn phục vụ traffic nào. Nghĩa là đường Gateway, chỗ dễ hỏng nhất
@@ -25,7 +25,6 @@ test('gateway mode: path token, authenticated health, and DoH probes all reach G
   const worker = await loadWorker();
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    if (new URL(url).pathname.startsWith('/rules/')) return new Response('ads.example\n');
     calls.push([url, options.redirect]);
     throw new Error('upstream unavailable');
   });
@@ -34,6 +33,7 @@ test('gateway mode: path token, authenticated health, and DoH probes all reach G
     DOH_ACCESS_TOKEN: 'probe-token',
     GATEWAY_REQUIRED: 'true',
     UPSTREAM_PRIMARY: PRIMARY,
+    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
     // Fallback không phải Gateway location: ở chế độ gateway nó bị bỏ qua, nên
     // chỉ PRIMARY được gọi. Chốt lại để truy vấn DNS không bao giờ rò sang
     // resolver công cộng khi Gateway là bắt buộc.

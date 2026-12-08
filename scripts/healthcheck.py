@@ -14,7 +14,7 @@ from doh_probe import probe, request
 
 
 class DeploymentConfigurationError(ValueError):
-    """A Pages setting that retrying the same deployment cannot change."""
+    """A Worker setting that retrying the same deployment cannot change."""
 
 
 def https_url(url):
@@ -24,7 +24,7 @@ def https_url(url):
     return parts
 
 
-def pages_health(base, token):
+def worker_health(base, token):
     try:
         try:
             body = request(base + "/health", token)[0]
@@ -34,13 +34,13 @@ def pages_health(base, token):
             body = error.read(65536)
         status = json.loads(body)
         if not isinstance(status, dict):
-            raise ValueError("Pages /health returned an invalid JSON payload")
+            raise ValueError("Worker /health returned an invalid JSON payload")
         return status
     except json.JSONDecodeError:
-        raise ValueError("Pages /health did not return JSON; check the production URL and deployment") from None
+        raise ValueError("Worker /health did not return JSON; check the production URL and deployment") from None
 
 
-def allowed(url, token, route="Pages"):
+def allowed(url, token, route="Worker"):
     rcode, ips, headers = probe(url, "google.com", token)
     if rcode == 2:
         # SERVFAIL usually means the upstream could not answer yet; retry instead of failing fast.
@@ -57,9 +57,9 @@ def edge(base, token):
         fields = file.readline(128).split()
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
-    status = pages_health(base, token)
+    status = worker_health(base, token)
     if not status["ready"]:
-        raise ValueError("Pages is not ready")
+        raise ValueError("Worker is not ready")
     # So với source_sha256, không phải blocklist_sha256.
     #
     # blocklist_sha256 là hash của artifact nhị phân trên R2; fields[-1] là hash
@@ -71,11 +71,11 @@ def edge(base, token):
     served = status.get("source_sha256")
     if served is None:
         raise DeploymentConfigurationError(
-            "Pages does not report source_sha256; republish the R2 snapshot so the manifest carries it"
+            "Worker does not report source_sha256; republish the R2 snapshot so the manifest carries it"
         )
     if served != fields[-1]:
         raise ValueError(
-            f"Pages is serving blocklist {served[:12]}…, expected {fields[-1][:12]}…"
+            f"Worker is serving blocklist {served[:12]}…, expected {fields[-1][:12]}…"
         )
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
@@ -95,38 +95,36 @@ def gateway_endpoint():
 
 def gateway_configuration(base, token, *, required=True, expect_r2=False):
     direct = gateway_endpoint()
-    status = pages_health(base, token)
+    status = worker_health(base, token)
     if expect_r2:
         ready = status.get("ready") is True
         source = status.get("rules_source")
-        if source not in ("r2", "text", "embedded-fallback"):
+        if source not in ("r2", "embedded-fallback"):
             source = "unknown"
         upstream = status.get("gateway_upstream_configured") is True
         enforced = status.get("gateway_required") is True
         print(
-            f"Pages health: ready={str(ready).lower()}, rules_source={source}, "
+            f"Worker health: ready={str(ready).lower()}, rules_source={source}, "
             f"gateway_required={str(enforced).lower()}, "
             f"gateway_upstream_configured={str(upstream).lower()}",
             flush=True,
         )
-        if source == "text":
-            raise DeploymentConfigurationError("Pages is using text rules; check the Production RULES_BUCKET binding")
         if not upstream:
-            raise DeploymentConfigurationError("Pages does not report a configured Gateway UPSTREAM_PRIMARY")
+            raise DeploymentConfigurationError("Worker does not report a configured Gateway UPSTREAM_PRIMARY")
         if not ready or source != "r2":
-            raise ValueError("Pages has not loaded a valid R2 rules snapshot")
+            raise ValueError("Worker has not loaded a valid R2 rules snapshot")
     if status["gateway_required"] is not required:
-        raise ValueError(f"Expected gateway_required={str(required).lower()} on Pages")
+        raise ValueError(f"Expected gateway_required={str(required).lower()} on the Worker")
     return direct
 
 
 def gateway(base, token, *, required=True, expect_r2=False):
     direct = gateway_configuration(base, token, required=required, expect_r2=expect_r2)
     gateway_canary(direct, "", "Gateway direct")
-    gateway_canary(base + "/dns-query", token, "Pages")
+    gateway_canary(base + "/dns-query", token, "Worker")
 
 
-def gateway_canary(url, token, route="Pages"):
+def gateway_canary(url, token, route="Worker"):
     domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
     allowed(url, token, route)
     rcode, ips, headers = probe(url, domain, token)
@@ -151,7 +149,7 @@ def main():
         print(f"Configuration error: {error}", file=sys.stderr)
         return 1
     if endpoint and endpoint.path:
-        raise ValueError("HEALTHCHECK_ENDPOINT must be the Pages origin, without a path")
+        raise ValueError("HEALTHCHECK_ENDPOINT must be the Worker origin, without a path")
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
     check = {
         "edge": edge,
@@ -169,8 +167,8 @@ def main():
             return 0
         except HTTPError as error:
             target = urlsplit(error.url)
-            route = "Pages /health" if target.path == "/health" else (
-                "Pages /dns-query" if endpoint and target.hostname == endpoint.hostname else "Gateway /dns-query"
+            route = "Worker /health" if target.path == "/health" else (
+                "Worker /dns-query" if endpoint and target.hostname == endpoint.hostname else "Gateway /dns-query"
             )
             print(f"Attempt {attempt}: {mode}: {route} returned HTTP {error.code}", flush=True)
             if 300 <= error.code < 500 and error.code not in (404, 408, 429):

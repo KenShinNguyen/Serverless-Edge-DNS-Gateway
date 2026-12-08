@@ -11,7 +11,7 @@ const ruleSnapshotManager = new RuleSnapshotManager();
 
 // ==================== CONFIG ====================
 // Upstreams are meant to be configured per-deployment via environment
-// variables (Cloudflare Pages > Settings > Environment variables):
+// variables (wrangler.jsonc `vars`, or `wrangler secret put` for secrets):
 //   UPSTREAM_PRIMARY, UPSTREAM_FALLBACK, UPSTREAM_GEO_BYPASS
 // Never commit a personal Cloudflare Gateway URL here — this repo is public,
 // and anyone who forks it would route their DNS traffic through your account.
@@ -59,9 +59,6 @@ let DOH_TOKEN = '';
 // want arbitrary websites to be able to query this endpoint via JS.
 let CORS_ORIGIN = '';
 
-// Refresh interval for ALL lists (blocklist, allowlists, private TLDs, redirect rules)
-const ALL_LISTS_REFRESH_INTERVAL = 21600000; // 6 hour
-
 // Upper bound on the Cache-Control max-age we advertise, regardless of what an
 // upstream claims. Some resolvers hand out multi-day TTLs; honouring those
 // would keep a client pinned to a stale answer long after a CDN moved.
@@ -72,9 +69,6 @@ const MAX_RESPONSE_TTL = 3600; // 1 hour
 const LOCAL_RESPONSE_TTL = 300; // 5 minutes
 
 const AD_BLOCK_ENABLED = true;
-const BLOCKLIST_URL = '/rules/blocklists.txt';
-const ALLOWLIST_URL = '/rules/allowlists.txt';
-
 let ECS_INJECTION_ENABLED = true;
 let ECS_MODE = 'selective';
 const DEFAULT_ECS_ALLOWLIST = [
@@ -87,7 +81,7 @@ let ECS_ALLOWLIST = new Set(DEFAULT_ECS_ALLOWLIST);
 const ECS_PREFIX_V4 = 24;
 const ECS_PREFIX_V6 = 48;
 
-// Block query types early to save Cloudflare Pages requests
+// Block query types early to save Worker requests (Free plan: 100k/day)
 let BLOCK_ANY = false;    // TYPE 255 — ANY queries
 let BLOCK_AAAA = false;   // TYPE 28  — IPv6 queries
 let BLOCK_PTR = false;    // TYPE 12  — Reverse DNS
@@ -105,7 +99,7 @@ const GEO_BYPASS_ENABLED = true;
 // /debug endpoint — enable via env DEBUG_ENABLED=true only when needed
 let DEBUG_ENABLED = false;
 
-// Apply per-deployment overrides from Pages environment variables (once per isolate)
+// Apply per-deployment overrides from Worker vars/secrets (once per isolate)
 let envApplied = false;
 function applyEnvConfig(env) {
   if (envApplied || !env) return;
@@ -220,8 +214,6 @@ function isGeoBypassAllowed(domain) {
 }
 
 // ==================== STATE ====================
-let adBlocklist = new Set();
-let adAllowlist = new Set();
 let privateTlds = new Set(PRIVATE_TLD_ENTRIES);
 let redirectRules = new Map(REDIRECT_RULE_ENTRIES); // domain → target domain
 let geoBypassDomains = new Set(GEO_BYPASS_DOMAINS);
@@ -237,84 +229,6 @@ function isFallbackDomainBlocked(domain) {
     candidate = candidate.slice(dot + 1);
   }
 }
-let blocklistLastFetch = 0;
-let blocklistPromise = null;
-let blocklistsFetched = false; // Track if lists have been fetched at least once
-
-// ==================== AD BLOCK ====================
-// Walk a list body one line at a time, invoking `onLine` for each non-empty,
-// non-comment line.
-//
-// Deliberately NOT `text.split('\n')`: blocklists.txt is ~14 MB / ~790k lines,
-// and split() materialises every one of those lines as a live string before a
-// single entry is consumed. Together with the source text and the resulting
-// Set that is three copies of the list alive at once inside a 128 MB isolate.
-// Scanning with indexOf keeps only one line alive at a time, so peak memory is
-// the source text plus the Set.
-function forEachListLine(text, onLine) {
-  let start = 0;
-  while (start <= text.length) {
-    let end = text.indexOf('\n', start);
-    if (end === -1) end = text.length;
-    let line = text.slice(start, end);
-    start = end + 1;
-    // Tolerate CRLF sources without paying for a trim() on every line
-    if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1);
-    if (!line) continue;
-    const first = line.charCodeAt(0);
-    // '#' (35) and '!' (33) start comments; skip before any further work
-    if (first === 35 || first === 33) continue;
-    if (first === 32 || first === 9) {
-      line = line.trim();
-      if (!line || line[0] === '#' || line[0] === '!') continue;
-    }
-    onLine(line);
-  }
-}
-
-// Returns null (not an empty Set) when the list could not be fetched, so
-// callers can tell "source is down" apart from "source is legitimately empty".
-async function fetchList(url) {
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return null;
-    const text = await res.text();
-    const domains = new Set();
-    // Lowercase so mixed-case entries still match (queries are lowercased)
-    forEachListLine(text, (line) => domains.add(line.toLowerCase()));
-    return domains;
-  } catch { return null; }
-}
-
-async function refreshBlocklists(baseUrl) {
-  // Large text blocklists are a Pages/local fallback only. Static private-TLD,
-  // redirect and geo-bypass rules are bundled in the Worker and never fetched
-  // from /rules/*.txt assets.
-  if (blocklistsFetched && Date.now() - blocklistLastFetch < ALL_LISTS_REFRESH_INTERVAL) return;
-  if (blocklistPromise) return blocklistPromise;
-
-  blocklistPromise = (async () => {
-    try {
-      const bUrl = new URL(BLOCKLIST_URL, baseUrl).toString();
-      const aUrl = new URL(ALLOWLIST_URL, baseUrl).toString();
-      const [block, allow] = await Promise.all([
-        AD_BLOCK_ENABLED ? fetchList(bUrl) : Promise.resolve(new Set()),
-        AD_BLOCK_ENABLED ? fetchList(aUrl) : Promise.resolve(new Set())
-      ]);
-      if (AD_BLOCK_ENABLED) {
-        if (block) adBlocklist = block;
-        if (allow) adAllowlist = allow;
-      }
-      blocklistLastFetch = Date.now();
-      blocklistsFetched = true;
-    } finally {
-      blocklistPromise = null;
-    }
-  })();
-
-  return blocklistPromise;
-}
-
 // ==================== DNS WIRE FORMAT ====================
 // Advance past a wire-format domain name (RFC 1035 §4.1.4).
 // Returns the offset just past the name, or -1 if the name runs off the end
@@ -457,10 +371,9 @@ function minResponseTtl(buf) {
 }
 
 // Response headers for a DNS message, with the freshness lifetime derived from
-// the record TTLs. Caching matters here beyond politeness to the upstream: the
-// Pages free tier bills every request against a 100k/day quota, and without a
-// Cache-Control header neither the client nor Cloudflare's edge cache will
-// reuse an answer.
+// the record TTLs. Every DoH query that reaches the Worker counts against the
+// Workers Free 100k/day quota, so letting the client reuse an answer for its
+// TTL directly saves requests.
 // `body` is either a response buffer to read TTLs out of, an explicit TTL in
 // seconds for a locally synthesised answer, or null for "must not be reused".
 function safeDiagnosticHeaders(extra = {}) {
@@ -480,32 +393,6 @@ function dnsHeaders(cors, body, extra = {}) {
   const headers = { ...cors, ...safeDiagnosticHeaders(extra), 'Content-Type': 'application/dns-message' };
   headers['Cache-Control'] = ttl === null ? 'no-store' : `public, max-age=${Math.min(ttl, MAX_RESPONSE_TTL)}`;
   return headers;
-}
-
-// Suffix ("wildcard") match, most-specific-wins.
-//
-// The sources feeding rules/blocklists.txt are wildcard lists: hagezi publishes
-// wildcard/<list>-onlydomains.txt with the subdomains stripped, because the
-// consumer is expected to block the domain *and everything under it*. Only ~1.5%
-// of the merged list are subdomains of another entry, so exact matching let most
-// real ad hostnames through — `doubleclick.net` was listed but a lookup for
-// `googleads.g.doubleclick.net` resolved normally.
-//
-// Walking from the full name up to the apex and stopping at the first hit keeps
-// allowlist precedence intact at every level: an allowlisted `foo.example.com`
-// stays reachable even when `example.com` is blocked, and a blocked
-// `ads.example.com` stays blocked even when `example.com` is allowlisted.
-function isDomainBlocked(domain) {
-  if (!domain || adBlocklist.size === 0) return false;
-
-  let candidate = domain;
-  while (true) {
-    if (adAllowlist.has(candidate)) return false;
-    if (adBlocklist.has(candidate)) return true;
-    const dot = candidate.indexOf('.');
-    if (dot === -1) return false;
-    candidate = candidate.substring(dot + 1);
-  }
 }
 
 // Check if domain matches private TLD list (suffix match)
@@ -978,18 +865,6 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
   return result;
 }
 
-// ==================== HELPERS ====================
-// Ensure blocklists are loaded (await on first load, background refresh after)
-async function ensureBlocklistsLoaded(url, context) {
-  if (!blocklistsFetched) {
-    // First time: await to ensure lists are loaded
-    await refreshBlocklists(url);
-  } else if (context) {
-    // Already fetched: background refresh only
-    context.waitUntil(refreshBlocklists(url));
-  }
-}
-
 // ==================== HANDLERS ====================
 async function handleDNSQuery(request, context) {
   const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
@@ -1038,12 +913,6 @@ async function handleDNSQuery(request, context) {
 
   let queryDomain = '';
 
-  // Large text blocklists are fetched only when there is no R2 binding.
-  // Bundled private-TLD, redirect and geo-bypass rules run on every request.
-  if (AD_BLOCK_ENABLED && !context.env?.RULES_BUCKET) {
-    await ensureBlocklistsLoaded(request.url, context);
-  }
-
   const domains = extractAllDomains(query);
   for (const domain of domains) {
       if (!domain) continue;
@@ -1064,8 +933,9 @@ async function handleDNSQuery(request, context) {
         });
       }
 
-      // Ad block check. Prefer the immutable R2 binary snapshot when configured;
-      // retain the existing text-list path as a deliberate local/staging fallback.
+      // Ad block: R2 binary snapshot. Until a snapshot is active (cold start,
+      // missing binding) the small bundled fallback list still blocks the
+      // worst offenders.
       const binaryDecision = AD_BLOCK_ENABLED
         ? await ruleSnapshotManager.evaluate(domain, context.env?.RULES_BUCKET, context)
         : 'PASS';
@@ -1073,11 +943,7 @@ async function handleDNSQuery(request, context) {
       const fallbackDecision = AD_BLOCK_ENABLED && !snapshotHealth.active && isFallbackDomainBlocked(domain)
         ? 'BLOCK'
         : 'PASS';
-      const textDecision = AD_BLOCK_ENABLED && !context.env?.RULES_BUCKET && isDomainBlocked(domain)
-        ? 'BLOCK'
-        : 'PASS';
-
-      if (binaryDecision === 'BLOCK' || fallbackDecision === 'BLOCK' || textDecision === 'BLOCK') {
+      if (binaryDecision === 'BLOCK' || fallbackDecision === 'BLOCK') {
         return new Response(buildNxdomain(query), {
           headers: dnsHeaders(cors, LOCAL_RESPONSE_TTL, { 'X-Blocked': domain })
         });
@@ -1153,19 +1019,18 @@ async function handleRequest(request, context) {
     }
     const bucket = context.env?.RULES_BUCKET;
     if (bucket) await ruleSnapshotManager.evaluate('', bucket, context);
-    else await ensureBlocklistsLoaded(request.url, context);
     const snapshot = ruleSnapshotManager.getHealth();
-    const ready = (bucket ? snapshot.active : adBlocklist.size > 0) &&
+    const ready = snapshot.active &&
       (!gatewayRequired(context.env) || isGatewayLocation(context.env?.UPSTREAM_PRIMARY));
-    const blocklistHash = bucket ? snapshot.sha256 : null;
-    const rulesSource = bucket ? snapshot.source : 'text';
+    const blocklistHash = snapshot.sha256;
+    const rulesSource = snapshot.source;
     return Response.json({
       ready,
       blocklist_sha256: blocklistHash,
       // Hash của file nguồn đã build ra snapshot này. blocklist_sha256 ở trên
       // là hash của binary, nên không so được với rules/blocklists.txt;
       // healthcheck.py edge so với trường này.
-      source_sha256: bucket ? snapshot.sourceSha256 : null,
+      source_sha256: snapshot.sourceSha256,
       gateway_required: gatewayRequired(context.env),
       gateway_upstream_configured: isGatewayLocation(context.env?.UPSTREAM_PRIMARY),
       rules_source: rulesSource
@@ -1189,9 +1054,6 @@ async function handleRequest(request, context) {
 
   if (route === 'debug') {
     if (!DEBUG_ENABLED) return new Response('Not Found', { status: 404 });
-    if (AD_BLOCK_ENABLED && !context.env?.RULES_BUCKET) {
-      await ensureBlocklistsLoaded(request.url, context);
-    }
     if (context.env?.RULES_BUCKET) {
       await ruleSnapshotManager.evaluate('', context.env.RULES_BUCKET, context);
     }
@@ -1206,7 +1068,7 @@ async function handleRequest(request, context) {
       },
       gatewayFailure: lastGatewayFailure,
       nextDns: { enabled: !!UPSTREAM_NEXTDNS, upstream: UPSTREAM_NEXTDNS ? new URL(UPSTREAM_NEXTDNS).hostname : null, domains: NEXTDNS_DOMAINS.size, lastFailure: lastNextDnsFailure },
-      adBlock: { enabled: AD_BLOCK_ENABLED, blocklist: adBlocklist.size, allowlist: adAllowlist.size, lastFetch: blocklistLastFetch ? new Date(blocklistLastFetch).toISOString() : 'never' },
+      adBlock: { enabled: AD_BLOCK_ENABLED },
       ecs: {
         enabled: ECS_INJECTION_ENABLED,
         mode: ECS_MODE,
@@ -1312,8 +1174,8 @@ export default {
   }
 }
 
-// Internal helpers exposed for the test suite in test/. Cloudflare Pages only
-// looks at the onRequest* exports, so this is inert at runtime.
+// Internal helpers exposed for the test suite in test/. The Workers runtime
+// only calls the default export, so this is inert at runtime.
 export const __internals = {
   skipName,
   skipQuestions,
@@ -1326,7 +1188,6 @@ export const __internals = {
   buildNxdomain,
   buildNodata,
   buildServfail,
-  isDomainBlocked,
   isDomainPrivate,
   isGeoBypassDomain,
   isNextDnsDomain,
@@ -1341,22 +1202,17 @@ export const __internals = {
   decodeName,
   rewriteQname,
   buildRedirectResponse,
-  forEachListLine,
   maskUpstream,
   tokenMatches,
   LOCAL_RESPONSE_TTL,
   MAX_RESPONSE_TTL,
   // Test-only accessors for the module-level filter state
-  __setState({ block, allow, priv, redirect, geoBypass }) {
-    if (block) adBlocklist = block;
-    if (allow) adAllowlist = allow;
+  __setState({ priv, redirect, geoBypass }) {
     if (priv) privateTlds = priv;
     if (redirect) redirectRules = redirect;
     if (geoBypass) geoBypassDomains = geoBypass;
   },
   __resetState() {
-    adBlocklist = new Set();
-    adAllowlist = new Set();
     privateTlds = new Set(PRIVATE_TLD_ENTRIES);
     redirectRules = new Map(REDIRECT_RULE_ENTRIES);
     geoBypassDomains = new Set(GEO_BYPASS_DOMAINS);
