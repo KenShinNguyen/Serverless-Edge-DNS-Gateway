@@ -1071,6 +1071,11 @@ async function handleRequest(request, context) {
       // là hash của binary, nên không so được với rules/blocklists.txt;
       // healthcheck.py edge so với trường này.
       source_sha256: snapshot.sourceSha256,
+      // Commit đã build ra bản đang chạy. Worker nhận GIT_SHA từ deploy-worker.yml;
+      // Pages có thể cung cấp CF_PAGES_COMMIT_SHA. Dùng để so commit trên GitHub
+      // với bản đang phục vụ và phát hiện bản dự phòng chạy code cũ.
+      version: context.env?.GIT_SHA || context.env?.CF_PAGES_COMMIT_SHA || null,
+      runtime: context.env?.CF_PAGES ? 'pages' : 'worker',
       gateway_required: gatewayRequired(context.env),
       gateway_upstream_configured: isGatewayLocation(context.env?.UPSTREAM_PRIMARY),
       gateway_fail_open: gatewayFailOpen(context.env),

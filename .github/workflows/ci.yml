@@ -53,6 +53,17 @@ jobs:
       - name: Compile binary rules
         run: npm run compile-rules
 
+  python:
+    name: Python script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # healthcheck.py, doh_probe.py và gateway_quota.py chỉ chạy thật trong
+      # các workflow production; test ở đây dùng dữ liệu giả lập, không gọi mạng.
+      - name: Unit tests
+        run: PYTHONPATH=scripts python3 -m unittest discover -s test/python -v
+
   shell:
     name: Shell script lint
     runs-on: ubuntu-latest

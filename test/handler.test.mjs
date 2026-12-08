@@ -273,3 +273,18 @@ test('CORS_ORIGIN adds the header to preflight and to answers', async () => {
   assert.equal(answer.headers.get('access-control-allow-origin'), 'https://app.example');
 });
 
+
+test('/health reports the deployed commit and runtime', async () => {
+  const worker = await loadWorker();
+  stubFetch(okUpstream(response({ answers: [] })));
+  const worker1 = await call(worker, '/health', { method: 'GET', env: { GIT_SHA: 'abc1234' } });
+  const body = await worker1.json();
+  assert.equal(worker1.headers.get('content-type'), 'application/json');
+  assert.equal(body.version, 'abc1234');
+  assert.equal(body.runtime, 'worker');
+
+  const pages = await call(await loadWorker(), '/health', { method: 'GET', env: { CF_PAGES: '1', CF_PAGES_COMMIT_SHA: 'def5678' } });
+  const pagesBody = await pages.json();
+  assert.equal(pagesBody.version, 'def5678');
+  assert.equal(pagesBody.runtime, 'pages');
+});

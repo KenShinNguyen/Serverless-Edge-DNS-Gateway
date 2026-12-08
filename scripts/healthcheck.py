@@ -27,7 +27,13 @@ def https_url(url):
 def worker_health(base, token):
     try:
         try:
-            body = request(base + "/health", token)[0]
+            body, headers = request(base + "/health", token)
+            # 200 kèm HTML nghĩa là request rơi vào trang tĩnh chứ không vào Worker.
+            if headers.get_content_type() != "application/json":
+                raise DeploymentConfigurationError(
+                    f"Worker /health returned {headers.get_content_type()}, expected application/json; "
+                    "the route is not reaching the Worker"
+                )
         except HTTPError as error:
             if error.code != 503 or error.headers.get_content_type() != "application/json":
                 raise
@@ -58,6 +64,7 @@ def edge(base, token):
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
     status = worker_health(base, token)
+    print(f"Worker health: runtime={status.get('runtime')}, version={status.get('version')}", flush=True)
     if not status["ready"]:
         raise ValueError("Worker is not ready")
     # So với source_sha256, không phải blocklist_sha256.

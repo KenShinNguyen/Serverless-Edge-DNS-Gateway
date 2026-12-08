@@ -64,4 +64,5 @@ jobs:
             echo '::error::Thiếu secret CLOUDFLARE_ACCOUNT_ID'
             exit 1
           }
-          npx wrangler deploy
+          # GIT_SHA hiện ở /health (trường version) để biết commit nào đang chạy.
+          npx wrangler deploy --var "GIT_SHA:$GITHUB_SHA"

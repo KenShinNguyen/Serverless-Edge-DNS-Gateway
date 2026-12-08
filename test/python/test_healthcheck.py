@@ -1,0 +1,138 @@
+"""Unit tests for scripts/healthcheck.py — request/probe are stubbed."""
+import io
+import json
+import os
+import tempfile
+import unittest
+from email.message import Message
+from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
+
+import healthcheck
+
+
+def headers(content_type, **extra):
+    msg = Message()
+    msg["Content-Type"] = content_type
+    for key, value in extra.items():
+        msg[key] = value
+    return msg
+
+
+def json_reply(payload):
+    return json.dumps(payload).encode(), headers("application/json")
+
+
+class WorkerHealthTest(unittest.TestCase):
+    def test_returns_json_payload(self):
+        with mock.patch.object(healthcheck, "request", return_value=json_reply({"ready": True})):
+            self.assertEqual(healthcheck.worker_health("https://w.example", "t"), {"ready": True})
+
+    def test_html_200_is_a_configuration_error(self):
+        reply = (b"<!doctype html>", headers("text/html"))
+        with mock.patch.object(healthcheck, "request", return_value=reply):
+            with self.assertRaises(healthcheck.DeploymentConfigurationError):
+                healthcheck.worker_health("https://w.example", "t")
+
+    def test_503_json_is_read(self):
+        error = HTTPError("https://w.example/health", 503, "x", headers("application/json"),
+                          io.BytesIO(b'{"ready": false}'))
+        with mock.patch.object(healthcheck, "request", side_effect=error):
+            self.assertEqual(healthcheck.worker_health("https://w.example", "t"), {"ready": False})
+
+    def test_other_http_errors_propagate(self):
+        error = HTTPError("https://w.example/health", 401, "x", headers("text/plain"), io.BytesIO(b""))
+        with mock.patch.object(healthcheck, "request", side_effect=error):
+            with self.assertRaises(HTTPError):
+                healthcheck.worker_health("https://w.example", "t")
+
+    def test_non_object_json_is_rejected(self):
+        with mock.patch.object(healthcheck, "request", return_value=(b"[1]", headers("application/json"))):
+            with self.assertRaises(ValueError):
+                healthcheck.worker_health("https://w.example", "t")
+
+
+class AllowedTest(unittest.TestCase):
+    def test_public_answer_passes(self):
+        with mock.patch.object(healthcheck, "probe", return_value=(0, ["142.250.1.1"], headers("application/dns-message"))):
+            healthcheck.allowed("https://w.example/dns-query", "t")
+
+    def test_servfail_is_retryable(self):
+        with mock.patch.object(healthcheck, "probe", return_value=(2, [], headers("application/dns-message"))):
+            with self.assertRaises(ValueError) as ctx:
+                healthcheck.allowed("https://w.example/dns-query", "t")
+        self.assertNotIsInstance(ctx.exception, healthcheck.DeploymentConfigurationError)
+
+    def test_blocked_or_private_answer_is_a_configuration_error(self):
+        for reply in [(3, [], headers("application/dns-message")),
+                      (0, ["0.0.0.0"], headers("application/dns-message")),
+                      (0, ["1.1.1.1"], headers("application/dns-message", **{"X-Blocked": "google.com"}))]:
+            with mock.patch.object(healthcheck, "probe", return_value=reply):
+                with self.assertRaises(healthcheck.DeploymentConfigurationError):
+                    healthcheck.allowed("https://w.example/dns-query", "t")
+
+
+class EdgeTest(unittest.TestCase):
+    SHA = "a" * 64
+
+    def setUp(self):
+        self.cwd = os.getcwd()
+        self.tmp = tempfile.TemporaryDirectory()
+        os.chdir(self.tmp.name)
+        Path("rules").mkdir()
+        Path("rules/blocklists.txt").write_text(f"# sorted-ascii-v1 2 {self.SHA}\nads.example\n")
+
+    def tearDown(self):
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def probe(self, url, domain, token):
+        if domain == "doubleclick.net":
+            return 3, [], headers("application/dns-message", **{"X-Blocked": "doubleclick.net"})
+        return 0, ["142.250.1.1"], headers("application/dns-message")
+
+    def test_passes_when_served_hash_matches(self):
+        status = {"ready": True, "source_sha256": self.SHA, "version": "abc", "runtime": "worker"}
+        with mock.patch.object(healthcheck, "worker_health", return_value=status), \
+             mock.patch.object(healthcheck, "probe", side_effect=self.probe), \
+             mock.patch("builtins.print"):
+            healthcheck.edge("https://w.example", "t")
+
+    def test_stale_snapshot_is_retryable(self):
+        status = {"ready": True, "source_sha256": "b" * 64}
+        with mock.patch.object(healthcheck, "worker_health", return_value=status), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "serving blocklist"):
+                healthcheck.edge("https://w.example", "t")
+
+    def test_missing_source_hash_is_a_configuration_error(self):
+        with mock.patch.object(healthcheck, "worker_health", return_value={"ready": True}), mock.patch("builtins.print"):
+            with self.assertRaises(healthcheck.DeploymentConfigurationError):
+                healthcheck.edge("https://w.example", "t")
+
+    def test_unblocked_canary_fails(self):
+        status = {"ready": True, "source_sha256": self.SHA}
+        with mock.patch.object(healthcheck, "worker_health", return_value=status), \
+             mock.patch.object(healthcheck, "probe", return_value=(0, ["1.1.1.1"], headers("application/dns-message"))), \
+             mock.patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "canary"):
+                healthcheck.edge("https://w.example", "t")
+
+
+class UrlTest(unittest.TestCase):
+    def test_https_url_rejects_credentials_and_query(self):
+        healthcheck.https_url("https://w.example")
+        for bad in ["http://w.example", "https://u:p@w.example", "https://w.example?x=1", "https://w.example#f"]:
+            with self.assertRaises(ValueError):
+                healthcheck.https_url(bad)
+
+    def test_gateway_endpoint_shape(self):
+        with mock.patch.dict(os.environ, {"GATEWAY_DOH_ENDPOINT": "https://abc.cloudflare-gateway.com/dns-query"}):
+            self.assertTrue(healthcheck.gateway_endpoint().endswith("/dns-query"))
+        with mock.patch.dict(os.environ, {"GATEWAY_DOH_ENDPOINT": "https://dns.google/dns-query"}):
+            with self.assertRaises(ValueError):
+                healthcheck.gateway_endpoint()
+
+
+if __name__ == "__main__":
+    unittest.main()
