@@ -33,7 +33,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | :--- | :--- | :--- |
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** Ở chế độ Gateway phải là `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | Ở chế độ Gateway chỉ được dùng nếu cũng là một Gateway location. |
-| `GATEWAY_REQUIRED` | `true` (wrangler) | Bắt buộc mọi truy vấn đi qua Gateway; sai cấu hình Gateway = SERVFAIL. |
+| `GATEWAY_REQUIRED` | `true` (wrangler) | Truy vấn thường chỉ đi qua Gateway, không dùng resolver công cộng. Hai ngoại lệ có chủ đích: domain trong `NEXTDNS_DOMAINS` đi NextDNS, và khi `GATEWAY_FAIL_OPEN=true` thì Gateway lỗi sẽ chuyển sang resolver fail-open. |
 | `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Khi mọi Gateway location lỗi, phân giải qua `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, vd. hồ sơ NextDNS; khi đặt thì chỉ dùng duy nhất resolver này) — chưa đặt thì 1.1.1.2 rồi Quad9 — thay vì SERVFAIL. Đặt `false` để giữ fail-closed tuyệt đối. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstream cho domain đủ điều kiện ECS. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
@@ -47,6 +47,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Bật `BLOCK_HTTPS` giảm khoảng 1/3 số request (đổi lại mất gợi ý HTTP/3/ECH qua DNS). |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN cho `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(trống)* | Chỉ cần khi website gọi endpoint bằng JavaScript. |
+| *(cố định)* | 2 s / upstream, 4,5 s / truy vấn, ≤ 4 KB, 1 câu hỏi | Trần thời gian và kích thước; hết thời gian → SERVFAIL, truy vấn sai định dạng → 400/413. |
 | `DEBUG_ENABLED` | *(trống)* | `true` để bật `/debug`. |
 
 > [!WARNING]

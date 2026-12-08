@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { query, response, record, rcodeOf, makeRulesBucket } from './helpers.mjs';
+import { query, response, record, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
 
 let instance = 0;
 async function loadWorker() {
@@ -17,7 +17,7 @@ function stubFetch(upstream) {
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
     calls.push({ url, body: init?.body });
-    return upstream(url, init);
+    return matchingAnswer(await upstream(url, init), init);
   };
   return calls;
 }

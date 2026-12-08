@@ -92,3 +92,37 @@ export async function makeRulesBucket({ block = [], allow = [] } = {}) {
   ]);
   return { get: async (k) => objects.get(k) ?? null };
 }
+
+/**
+ * Rewrite a canned upstream response so it answers `sentQuery`: copy the
+ * transaction ID and swap in the query's question section. The Worker rejects
+ * an upstream answer whose ID or question does not match what it sent.
+ */
+export function answerTo(responseBuf, sentQuery) {
+  const r = new Uint8Array(responseBuf);
+  const q = new Uint8Array(sentQuery);
+  const qEnd = questionEnd(q);
+  const rEnd = questionEnd(r);
+  const out = new Uint8Array(qEnd + (r.length - rEnd));
+  out.set(r.subarray(0, 12));
+  out.set(q.subarray(12, qEnd), 12);
+  out.set(r.subarray(rEnd), qEnd);
+  out[0] = q[0]; out[1] = q[1];
+  out[4] = 0; out[5] = 1;
+  return out.buffer;
+}
+
+function questionEnd(v) {
+  let off = 12;
+  while (v[off] !== 0) {
+    if ((v[off] & 0xc0) === 0xc0) { off += 1; break; }
+    off += v[off] + 1;
+  }
+  return off + 1 + 4;
+}
+
+/** Wrap an upstream stub so every successful answer matches the query sent. */
+export async function matchingAnswer(res, init) {
+  if (!init?.body || !res.ok) return res;
+  return new Response(answerTo(await res.arrayBuffer(), init.body), { status: res.status, headers: res.headers });
+}

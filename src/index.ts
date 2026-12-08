@@ -50,7 +50,15 @@ const DEFAULT_NEXTDNS_DOMAINS = [
 let NEXTDNS_DOMAINS = new Set(DEFAULT_NEXTDNS_DOMAINS);
 let GEO_BYPASS_MODE = 'allowlist'; // 'allowlist' | 'disabled' | 'legacy-loopback'
 let GEO_BYPASS_ALLOWLIST = new Set();
-const UPSTREAM_TIMEOUT = 5000;
+// Thời gian chờ tối đa cho MỘT upstream, và cho TOÀN BỘ một truy vấn DNS.
+// Các upstream được thử lần lượt (Gateway chính → Gateway phụ → fail-open), nên
+// không có trần tổng thì 3 upstream × 5 s = 15 s — lâu hơn nhiều so với lúc
+// client DoH (iOS, trình duyệt) đã bỏ cuộc. Hết ngân sách thì trả SERVFAIL ngay.
+const UPSTREAM_TIMEOUT = 2000;
+const DNS_DEADLINE_MS = 4500;
+// RFC 8484 không đặt trần, nhưng một truy vấn DNS thật hiếm khi quá vài trăm
+// byte. Chặn sớm để payload rác không tốn CPU phân tích.
+const MAX_QUERY_BYTES = 4096;
 
 // Optional access token (env: DOH_TOKEN). When set, every function route
 // requires the token as a path segment: /dns-query/<token>, /apple/<token>,
@@ -802,7 +810,9 @@ function recordGatewayFailure(location, error) {
   };
 }
 
-async function forwardQuery(query, upstream, gatewayOnly = false) {
+async function forwardQuery(query, upstream, gatewayOnly = false, deadline = Date.now() + UPSTREAM_TIMEOUT) {
+  const budget = Math.min(UPSTREAM_TIMEOUT, deadline - Date.now());
+  if (budget <= 0) throw new Error('DNS deadline exceeded');
   const res = await fetch(upstream, {
     method: 'POST',
     // 'manual', không phải 'error'.
@@ -820,20 +830,44 @@ async function forwardQuery(query, upstream, gatewayOnly = false) {
     redirect: gatewayOnly ? 'manual' : 'follow',
     headers: { 'Content-Type': 'application/dns-message', 'Accept': 'application/dns-message' },
     body: query,
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT)
+    signal: AbortSignal.timeout(budget)
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.arrayBuffer();
+  const data = await res.arrayBuffer();
+  // Một câu trả lời không khớp truy vấn (sai ID, sai câu hỏi, không phải
+  // response) được coi như upstream lỗi để caller chuyển sang upstream kế tiếp,
+  // thay vì chuyển nguyên văn cho thiết bị.
+  const invalid = invalidDnsResponse(query, data);
+  if (invalid) throw new Error(`Invalid DNS response: ${invalid}`);
+  return data;
+}
+
+// Lý do câu trả lời không khớp truy vấn đã gửi, hoặc null nếu hợp lệ. So câu
+// hỏi không phân biệt hoa thường (DNS 0x20).
+function invalidDnsResponse(query, response) {
+  const q = new Uint8Array(query);
+  const r = new Uint8Array(response);
+  if (r.length < 12) return 'too short';
+  if (r[0] !== q[0] || r[1] !== q[1]) return 'transaction ID mismatch';
+  if ((r[2] & 0x80) === 0) return 'not a response';
+  const qEnd = skipQuestions(q, 1);
+  if (((r[4] << 8) | r[5]) !== 1 || qEnd < 0 || r.length < qEnd) return 'question count mismatch';
+  for (let i = 12; i < qEnd; i++) {
+    const a = q[i] >= 65 && q[i] <= 90 ? q[i] + 32 : q[i];
+    const b = r[i] >= 65 && r[i] <= 90 ? r[i] + 32 : r[i];
+    if (a !== b) return 'question mismatch';
+  }
+  return null;
 }
 
 // Geo-bypass always sends the original query without ECS and has an
 // independent no-ECS fallback so the path survives one public resolver outage.
-async function forwardGeoBypass(query) {
+async function forwardGeoBypass(query, deadline = undefined) {
   try {
-    return { data: await forwardQuery(query, UPSTREAM_GEO_BYPASS), upstream: 'Quad9-NonECS' };
+    return { data: await forwardQuery(query, UPSTREAM_GEO_BYPASS, false, deadline), upstream: 'Quad9-NonECS' };
   } catch {
     try {
-      return { data: await forwardQuery(query, UPSTREAM_GEO_BYPASS_FALLBACK), upstream: 'Fallback-NonECS' };
+      return { data: await forwardQuery(query, UPSTREAM_GEO_BYPASS_FALLBACK, false, deadline), upstream: 'Fallback-NonECS' };
     } catch {
       return { data: buildServfail(query), upstream: 'Geo-Bypass-Failed' };
     }
@@ -841,13 +875,13 @@ async function forwardGeoBypass(query) {
 }
 
 // Resolve DNS query with fallback and geo-bypass logic.
-async function resolveQuery(query, clientIP, domain = '', env = undefined) {
+async function resolveQuery(query, clientIP, domain = '', env = undefined, deadline = Date.now() + DNS_DEADLINE_MS) {
   if (gatewayRequired(env)) {
     if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
     for (const location of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
       if (!isGatewayLocation(location)) continue;
       try {
-        return await forwardQuery(query, location, true);
+        return await forwardQuery(query, location, true, deadline);
       } catch (error) {
         // Chỉ thử fallback Gateway được khai báo tường minh. Nhưng ghi lại lý do
         // thất bại: nuốt lỗi ở đây khiến mọi sự cố upstream trông giống nhau
@@ -871,7 +905,7 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
         : [UPSTREAM_GATEWAY_FAIL_OPEN, UPSTREAM_GEO_BYPASS_FALLBACK];
       for (const location of failOpenUpstreams) {
         try {
-          const data = await forwardQuery(query, location);
+          const data = await forwardQuery(query, location, false, deadline);
           gatewayFailOpenCount++;
           return data;
         } catch { /* thử resolver tiếp theo */ }
@@ -887,17 +921,17 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined) {
   const fallback = ecsEligible ? UPSTREAM_ECS_FALLBACK : UPSTREAM_FALLBACK;
   let result;
   try {
-    result = await forwardQuery(processed, primary);
+    result = await forwardQuery(processed, primary, false, deadline);
   } catch {
     try {
-      result = await forwardQuery(processed, fallback);
+      result = await forwardQuery(processed, fallback, false, deadline);
     } catch {
       return buildServfail(query);
     }
   }
 
   if (result && hasLoopbackInAnswer(result) && isGeoBypassAllowed(domain)) {
-    const bypass = await forwardGeoBypass(query);
+    const bypass = await forwardGeoBypass(query, deadline);
     if (!hasLoopbackInAnswer(bypass.data)) return bypass.data;
     return buildNxdomain(query);
   }
@@ -917,10 +951,15 @@ async function handleDNSQuery(request, context) {
 
   let query;
   if (request.method === 'POST') {
+    const declared = Number(request.headers.get('Content-Length') || 0);
+    if (declared > MAX_QUERY_BYTES) return new Response('Query too large', { status: 413, headers: cors });
     query = await request.arrayBuffer();
+    if (query.byteLength > MAX_QUERY_BYTES) return new Response('Query too large', { status: 413, headers: cors });
   } else if (request.method === 'GET') {
     const dns = new URL(request.url).searchParams.get('dns');
     if (!dns) return new Response('Missing dns parameter', { status: 400, headers: cors });
+    // base64url: 4 ký tự cho 3 byte.
+    if (dns.length > Math.ceil(MAX_QUERY_BYTES / 3) * 4) return new Response('Query too large', { status: 413, headers: cors });
     try {
       const b64 = dns.replace(/-/g, '+').replace(/_/g, '/');
       const padded = b64 + '=='.slice(0, (4 - b64.length % 4) % 4);
@@ -936,10 +975,17 @@ async function handleDNSQuery(request, context) {
   // Reject anything that is not a well-formed query before it costs an upstream
   // request: a bare header is 12 bytes, QR=0 marks a query rather than a
   // response, and a query with no question has nothing to resolve.
+  //
+  // Đúng MỘT câu hỏi, và câu hỏi đó phải đọc trọn được. Client DoH thật luôn
+  // gửi QDCOUNT=1 (RFC 9619 coi nhiều câu hỏi là không hợp lệ); chấp nhận nhiều
+  // câu hỏi thì các nhánh trả lời sớm (NextDNS, geo-bypass, redirect) chỉ xét
+  // câu đầu, để lọt chính sách cho các câu sau.
   const head = new Uint8Array(query);
-  if (head.length < 12 || (head[2] & 0x80) !== 0 || ((head[4] << 8) | head[5]) === 0) {
+  if (head.length < 12 || (head[2] & 0x80) !== 0 || ((head[4] << 8) | head[5]) !== 1 ||
+      skipQuestions(head, 1) < 0 || skipName(head, 12) - 12 > 255) {
     return new Response('Malformed DNS query', { status: 400, headers: cors });
   }
+  const deadline = Date.now() + DNS_DEADLINE_MS;
 
   // Block unwanted query types early to save upstream requests
   if (BLOCKED_QTYPES.size > 0) {
@@ -960,7 +1006,7 @@ async function handleDNSQuery(request, context) {
 
       // Dedicated no-ECS resolver — send the original query to avoid leaking ECS.
       if (!gatewayRequired(context.env) && GEO_BYPASS_ENABLED && isGeoBypassDomain(domain)) {
-        const bypass = await forwardGeoBypass(query);
+        const bypass = await forwardGeoBypass(query, deadline);
         return new Response(bypass.data, {
           headers: dnsHeaders(cors, bypass.data, { 'X-Upstream': bypass.upstream })
         });
@@ -994,7 +1040,7 @@ async function handleDNSQuery(request, context) {
       // resolves, just without the profile's filtering.
       if (isNextDnsDomain(domain)) {
         try {
-          const data = await forwardQuery(query, UPSTREAM_NEXTDNS, true);
+          const data = await forwardQuery(query, UPSTREAM_NEXTDNS, true, deadline);
           return new Response(data, {
             headers: dnsHeaders(cors, data, { 'X-Upstream': 'NextDNS' })
           });
@@ -1020,7 +1066,7 @@ async function handleDNSQuery(request, context) {
         const targetDomain = redirectRules.get(domain);
         try {
           const rewritten = rewriteQname(query, targetDomain);
-          const upstreamData = await resolveQuery(rewritten, clientIP, targetDomain, context.env);
+          const upstreamData = await resolveQuery(rewritten, clientIP, targetDomain, context.env, deadline);
           const redirected = buildRedirectResponse(query, upstreamData, targetDomain);
           return new Response(redirected, {
             headers: dnsHeaders(cors, redirected, { 'X-Redirected': `${domain} -> ${targetDomain}` })
@@ -1033,7 +1079,7 @@ async function handleDNSQuery(request, context) {
 
   // Forward to upstream
   try {
-    const data = await resolveQuery(query, clientIP, queryDomain, context.env);
+    const data = await resolveQuery(query, clientIP, queryDomain, context.env, deadline);
     return new Response(data, { headers: dnsHeaders(cors, data) });
   } catch {
     return new Response('Upstream error', { status: 502, headers: cors });
@@ -1247,6 +1293,9 @@ export const __internals = {
   getBundledRuleCounts: () => ({ privateTld: privateTlds.size, redirect: redirectRules.size, geoBypass: geoBypassDomains.size }),
   isFallbackDomainBlocked,
   injectECS,
+  invalidDnsResponse,
+  DNS_DEADLINE_MS,
+  UPSTREAM_TIMEOUT,
   stripOPT,
   ipv6ToBytes,
   encodeDomainName,

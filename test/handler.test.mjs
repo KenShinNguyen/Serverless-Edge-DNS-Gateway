@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { query, response, record, counts, rcodeOf, makeRulesBucket } from './helpers.mjs';
+import { query, response, record, counts, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
 
 // Each case gets a fresh module instance: upstream config and the "lists have
 // been fetched" flag both live in module scope and are applied exactly once.
@@ -22,7 +22,7 @@ function stubFetch(upstream) {
   globalThis.fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input.url;
     calls.push({ url, body: init?.body });
-    return upstream(url, init);
+    return matchingAnswer(await upstream(url, init), init);
   };
   return calls;
 }

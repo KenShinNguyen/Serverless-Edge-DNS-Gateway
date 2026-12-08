@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
-import { query, response, record, counts, rcodeOf } from './helpers.mjs';
+import { query, response, record, counts, rcodeOf, answerTo } from './helpers.mjs';
 
 function buildRuleBinary(entries) {
   const sorted = [...entries].sort((a, b) => Buffer.from(a[0]).compare(Buffer.from(b[0])));
@@ -83,8 +83,8 @@ test('Workers entrypoint honors an R2 ALLOW rule over a broader blocked apex', a
     ['ads.example', 'BLOCK'],
     ['good.ads.example', 'ALLOW']
   ]);
-  globalThis.fetch = async () => new Response(
-    response({ answers: [record({ ttl: 60, rdata: [93, 184, 216, 34] })] }),
+  globalThis.fetch = async (_input, init) => new Response(
+    answerTo(response({ answers: [record({ ttl: 60, rdata: [93, 184, 216, 34] })] }), init.body),
     { status: 200 }
   );
 

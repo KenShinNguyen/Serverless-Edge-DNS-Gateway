@@ -204,6 +204,14 @@ export class RuleSnapshotManager {
             `Rule count mismatch: manifest=${manifest.rules}, active=${this.active.table.ruleCount}`
           );
         }
+        // Binary không đổi nhưng manifest có thể đã được publish lại với
+        // metadata mới (publish-r2.mjs làm vậy khi chỉ file nguồn đổi). Cập
+        // nhật metadata để /health không báo source_sha256 cũ.
+        this.active = {
+          ...this.active,
+          version: manifest.version,
+          sourceSha256: validSourceSha(manifest.sourceSha256) ?? this.active.sourceSha256,
+        };
         this.lastError = null;
         this.nextCheckAt = Date.now() + REVALIDATE_MS;
         return;
@@ -213,9 +221,7 @@ export class RuleSnapshotManager {
       this.active = {
         version: manifest.version,
         sha256: manifest.sha256,
-        sourceSha256: typeof manifest.sourceSha256 === "string" && SHA256_HEX_RE.test(manifest.sourceSha256)
-          ? manifest.sourceSha256
-          : null,
+        sourceSha256: validSourceSha(manifest.sourceSha256),
         table: nextTable,
       };
       this.lastError = null;
@@ -282,6 +288,10 @@ export class RuleSnapshotManager {
 
     return table;
   }
+}
+
+function validSourceSha(value: unknown): string | null {
+  return typeof value === "string" && SHA256_HEX_RE.test(value) ? value : null;
 }
 
 async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
