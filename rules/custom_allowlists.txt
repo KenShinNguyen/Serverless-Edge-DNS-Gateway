@@ -124,8 +124,6 @@ cdn-dynmedia-1.microsoft.com
 # không bao giờ được chạy tới: app hỏng trong khi dashboard vẫn báo Allow.
 # Giữ hai tầng đồng bộ để tầng edge không âm thầm phủ quyết quyết định đã
 # đưa ra ở Gateway.
-api.smoot.apple.com
-lcdn-locator.apple.com
 iphone-ld.apple.com
 token.safebrowsing.apple.com
 firebaseinstallations.googleapis.com
