@@ -124,7 +124,6 @@ apexsmrt.b2clogin.com
 api.msrc.microsoft.com
 api.oplata.com
 api.security.microsoft.com
-api.smoot.apple.com
 api.teams.microsoft.com
 api.tech26.de
 apigw.tosspayments.com
@@ -1652,7 +1651,6 @@ landbank-horlofftal.de
 landbank.com.tw
 lansforsakringar.se
 larvikbanken.no
-lcdn-locator.apple.com
 leaseplanbank.de
 leboutique.com
 legalandgeneral.com
