@@ -18,14 +18,16 @@ on:
     branches: [main, r2-production-gateway]
     # Bỏ qua commit "Auto-update: blocklists and allowlists" (3 giờ/lần):
     # chúng chỉ đụng rules/*.txt, không ảnh hưởng code.
-    # Ba file dưới đây được nhúng vào Worker (src/bundled-rules.ts), nên vẫn
-    # phải chạy test đồng bộ khi chúng đổi.
-    paths-ignore:
-      - 'rules/**'
-      - '!rules/private_tlds.txt'
-      - '!rules/redirect_rules.txt'
-      - '!rules/mullvad_upstream.txt'
-      - '**.md'
+    # Ba file thêm lại ở cuối được nhúng vào Worker (src/bundled-rules.ts),
+    # nên vẫn phải chạy test đồng bộ khi chúng đổi. Re-include chỉ hoạt động
+    # với `paths` (mẫu sau ghi đè mẫu trước), không với `paths-ignore`.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!rules/**'
+      - 'rules/private_tlds.txt'
+      - 'rules/redirect_rules.txt'
+      - 'rules/mullvad_upstream.txt'
   workflow_dispatch:
 
 concurrency:
