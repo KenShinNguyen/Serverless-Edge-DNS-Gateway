@@ -90,6 +90,21 @@ def edge(base, token):
     allowed(base + "/dns-query", token)
 
 
+def pages_fallback(base, token):
+    status = worker_health(base, token)
+    # Without the RULES_BUCKET binding Pages falls back to the text handler,
+    # which reports rules_source=text and no runtime field.
+    if status.get("rules_source") != "r2":
+        raise DeploymentConfigurationError(
+            f"Pages rules_source={status.get('rules_source')}, expected r2; check the Pages RULES_BUCKET binding"
+        )
+    if status.get("runtime") != "pages":
+        raise DeploymentConfigurationError(
+            f"PAGES_HEALTHCHECK_ENDPOINT reports runtime={status.get('runtime')}, expected pages"
+        )
+    edge(base, token)
+
+
 def gateway_endpoint():
     direct = os.environ.get("GATEWAY_DOH_ENDPOINT", "")
     if not direct:
@@ -142,10 +157,14 @@ def gateway_canary(url, token, route="Worker"):
 
 def main():
     mode, = sys.argv[1:]
-    base = os.environ.get("HEALTHCHECK_ENDPOINT", "").rstrip("/")
+    endpoint_var = "PAGES_HEALTHCHECK_ENDPOINT" if mode == "pages" else "HEALTHCHECK_ENDPOINT"
+    base = os.environ.get(endpoint_var, "").rstrip("/")
     if not base and mode == "edge":
         print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
         return 0
+    if not base and mode == "pages":
+        print("Configuration error: Missing Actions variable PAGES_HEALTHCHECK_ENDPOINT", file=sys.stderr)
+        return 1
     try:
         endpoint = https_url(base) if mode != "gateway-direct" else None
         if mode.startswith("gateway"):
@@ -160,6 +179,7 @@ def main():
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
     check = {
         "edge": edge,
+        "pages": pages_fallback,
         "gateway": gateway,
         "gateway-r2": lambda url, auth: gateway(url, auth, expect_r2=True),
         "gateway-direct": lambda _url, _token: gateway_canary(gateway_endpoint(), "", "Gateway direct"),

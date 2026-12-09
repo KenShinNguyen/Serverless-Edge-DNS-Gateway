@@ -29,6 +29,11 @@ on:
         type: boolean
         default: false
 
+      verify_pages_fallback:
+        description: Verify the standby Pages deployment (PAGES_HEALTHCHECK_ENDPOINT) without writing
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 
@@ -41,7 +46,7 @@ jobs:
     # Chốt "chỉ chạy trên nhánh mặc định", không hardcode tên nhánh. Arm
     # `schedule` tách riêng vì payload của event schedule không đảm bảo có
     # github.event.repository — so sánh trực tiếp sẽ khiến job bị skip âm thầm.
-    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && !inputs.verify_only && !inputs.verify_r2_pages
+    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && !inputs.verify_only && !inputs.verify_r2_pages && !inputs.verify_pages_fallback
     runs-on: ubuntu-latest
     env:
       APPLY_GATEWAY: ${{ inputs.apply || (github.event_name == 'schedule' && vars.GATEWAY_AUTO_APPLY == 'true') }}
@@ -123,7 +128,7 @@ jobs:
   verify:
     # Job này chỉ có nghĩa với workflow_dispatch (cần inputs), nên arm
     # schedule ở đây vô hại: trên schedule inputs là null, vế sau false.
-    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && (inputs.verify_only || inputs.verify_r2_pages)
+    if: (github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch) && (inputs.verify_only || inputs.verify_r2_pages || inputs.verify_pages_fallback)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -143,3 +148,12 @@ jobs:
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
           GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
         run: python3 scripts/healthcheck.py gateway-r2
+      # Pages là bản dự phòng: kiểm tra riêng địa chỉ của nó, vì
+      # HEALTHCHECK_ENDPOINT trỏ vào Worker chính. Xác nhận runtime=pages,
+      # snapshot R2 đúng hash, một domain bị chặn và một domain phân giải được.
+      - name: Verify standby Pages without writing
+        if: inputs.verify_pages_fallback
+        env:
+          PAGES_HEALTHCHECK_ENDPOINT: ${{ vars.PAGES_HEALTHCHECK_ENDPOINT }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+        run: python3 scripts/healthcheck.py pages

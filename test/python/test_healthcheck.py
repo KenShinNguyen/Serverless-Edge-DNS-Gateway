@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from email.message import Message
@@ -117,6 +118,31 @@ class EdgeTest(unittest.TestCase):
              mock.patch("builtins.print"):
             with self.assertRaisesRegex(ValueError, "canary"):
                 healthcheck.edge("https://w.example", "t")
+
+
+class PagesFallbackTest(EdgeTest):
+    def run_check(self, status):
+        with mock.patch.object(healthcheck, "worker_health", return_value=status), \
+             mock.patch.object(healthcheck, "probe", side_effect=self.probe), \
+             mock.patch("builtins.print"):
+            healthcheck.pages_fallback("https://p.example", "t")
+
+    def test_passes_on_pages_with_r2(self):
+        self.run_check({"ready": True, "source_sha256": self.SHA, "runtime": "pages", "rules_source": "r2"})
+
+    def test_text_fallback_means_missing_bucket_binding(self):
+        with self.assertRaisesRegex(healthcheck.DeploymentConfigurationError, "RULES_BUCKET"):
+            self.run_check({"ready": True, "rules_source": "text"})
+
+    def test_worker_endpoint_is_rejected(self):
+        with self.assertRaisesRegex(healthcheck.DeploymentConfigurationError, "runtime=worker"):
+            self.run_check({"ready": True, "source_sha256": self.SHA, "runtime": "worker", "rules_source": "r2"})
+
+    def test_main_requires_pages_endpoint(self):
+        with mock.patch.dict(os.environ, {"HEALTHCHECK_ENDPOINT": "https://w.example"}, clear=True), \
+             mock.patch.object(sys, "argv", ["healthcheck.py", "pages"]), \
+             mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(healthcheck.main(), 1)
 
 
 class UrlTest(unittest.TestCase):
