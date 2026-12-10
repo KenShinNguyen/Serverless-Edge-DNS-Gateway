@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ZeroCopyRuleTable } from "../src/rules-engine.ts";
+import { RuleSnapshotManager, ZeroCopyRuleTable } from "../src/rules-engine.ts";
 
 const MAGIC = 0x534e4445;
 const ALLOW_FLAG = 0x40000000;
@@ -72,4 +72,33 @@ test("ALLOW overrides BLOCK at the same domain", () => {
 
   assert.equal(table.evaluate("example.com"), "ALLOW");
   assert.equal(table.evaluate("www.example.com"), "ALLOW");
+});
+
+test("cold load waiter does not await another request's promise", async () => {
+  const manager = new RuleSnapshotManager();
+  // Request A starts the cold load and it never settles (its client went away).
+  manager.evaluate("example.com", { get: () => new Promise(() => {}) }, { waitUntil() {} });
+  // Request B must not await A's promise (on Workers that throws "This promise
+  // was created by a request that has since ended"). It waits on its own
+  // timers instead and gives up with PASS.
+  const decision = await Promise.race([
+    manager.evaluate("example.com", { get: () => new Promise(() => {}) }, { waitUntil() {} }),
+    new Promise((resolve) => setTimeout(() => resolve("TIMEOUT"), 5000)),
+  ]);
+  assert.equal(decision, "PASS");
+});
+
+test("stale cold load is replaced by a new one", async () => {
+  const manager = new RuleSnapshotManager();
+  manager.evaluate("example.com", { get: () => new Promise(() => {}) }, { waitUntil() {} });
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  try {
+    let calls = 0;
+    const missing = { get: async () => { calls++; return null; } };
+    assert.equal(await manager.evaluate("example.com", missing, { waitUntil() {} }), "PASS");
+    assert.equal(calls, 1);
+  } finally {
+    Date.now = realNow;
+  }
 });
