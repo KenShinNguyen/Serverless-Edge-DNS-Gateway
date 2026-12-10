@@ -107,6 +107,11 @@ interface SnapshotState {
 
 const REVALIDATE_MS = 5 * 60 * 1000;
 const ERROR_COOLDOWN_MS = 60 * 1000;
+// Request chờ lần nạp lạnh của request khác: kiểm tra mỗi COLD_POLL_MS, tối đa
+// COLD_WAIT_MS rồi trả PASS (blocklist dự phòng nhúng sẵn và Gateway vẫn lọc).
+const COLD_POLL_MS = 10;
+const COLD_WAIT_MS = 3000;
+const IN_FLIGHT_STALE_MS = 15 * 1000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 export interface RuleSnapshotHealth {
@@ -123,6 +128,14 @@ export class RuleSnapshotManager {
   private active: SnapshotState | null = null;
   private nextCheckAt = 0;
   private inFlight: Promise<void> | null = null;
+  // Workers không cho một request await promise do request khác tạo: nếu
+  // request tạo ra nó kết thúc (client huỷ), mọi request đang chờ sẽ ném
+  // "This promise was created by a request that has since ended". Chỉ request
+  // sở hữu lần nạp mới await nó; request khác chờ bằng timer của chính mình.
+  // Nếu request sở hữu bị huỷ giữa chừng, promise có thể không bao giờ settle,
+  // nên quá IN_FLIGHT_STALE_MS thì coi như đã chết và nạp lại.
+  private inFlightOwner: ExecutionContext | null = null;
+  private inFlightStartedAt = 0;
   private lastError: string | null = null;
 
   public async evaluate(
@@ -137,9 +150,13 @@ export class RuleSnapshotManager {
 
     const now = Date.now();
     if (!this.active) {
-      if (now >= this.nextCheckAt) await this.triggerReload(bucket);
-    } else if (now >= this.nextCheckAt && !this.inFlight) {
-      ctx.waitUntil(this.triggerReload(bucket));
+      if (now >= this.nextCheckAt) {
+        if (!this.hasLiveInFlight(now)) await this.triggerReload(bucket, ctx);
+        else if (this.inFlightOwner === ctx) await this.inFlight;
+        else await this.waitForOtherLoad();
+      }
+    } else if (now >= this.nextCheckAt && !this.hasLiveInFlight(now)) {
+      ctx.waitUntil(this.triggerReload(bucket, ctx));
     }
 
     return this.active ? this.active.table.evaluate(qname) : "PASS";
@@ -166,12 +183,29 @@ export class RuleSnapshotManager {
     };
   }
 
-  private triggerReload(bucket: R2Bucket): Promise<void> {
-    if (this.inFlight) return this.inFlight;
-    this.inFlight = this.reloadInternal(bucket).finally(() => {
-      this.inFlight = null;
+  private hasLiveInFlight(now: number): boolean {
+    return this.inFlight !== null && now - this.inFlightStartedAt < IN_FLIGHT_STALE_MS;
+  }
+
+  // Chờ lần nạp của request khác mà không await promise của nó.
+  private async waitForOtherLoad(): Promise<void> {
+    const deadline = Date.now() + COLD_WAIT_MS;
+    while (!this.active && this.inFlight && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, COLD_POLL_MS));
+    }
+  }
+
+  private triggerReload(bucket: R2Bucket, ctx: ExecutionContext): Promise<void> {
+    const load: Promise<void> = this.reloadInternal(bucket).finally(() => {
+      if (this.inFlight === load) {
+        this.inFlight = null;
+        this.inFlightOwner = null;
+      }
     });
-    return this.inFlight;
+    this.inFlight = load;
+    this.inFlightOwner = ctx;
+    this.inFlightStartedAt = Date.now();
+    return load;
   }
 
   private async reloadInternal(bucket: R2Bucket): Promise<void> {
