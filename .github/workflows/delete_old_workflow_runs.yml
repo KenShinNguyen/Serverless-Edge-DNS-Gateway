@@ -2,23 +2,48 @@ name: Delete old workflow runs
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Chỉ liệt kê run sẽ bị xoá, không xoá thật'
+        type: boolean
+        default: false
 
   schedule:
-    - cron: '0 20 * * *' # chạy hàng ngày lúc 20:00 UTC
+    # 19:38 UTC = 02:38 giờ VN. KHÔNG đặt phút 0 / đúng giờ chẵn: slot đó bị
+    # nghẽn, log cho thấy cron '0 20 * * *' nổ trễ 5-20 tiếng gần như mỗi ngày.
+    - cron: '38 19 * * *'
 
 permissions:
   actions: write
   contents: read
 
+# Dispatch tay không đè lên lần cron. cancel-in-progress: false vì job đang
+# gọi API xoá — huỷ giữa chừng để lại trạng thái dọn dở dang.
+concurrency:
+  group: delete-old-workflow-runs
+  cancel-in-progress: false
+
 jobs:
   del_runs:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Delete Workflow Runs
-        uses: Mattraks/delete-workflow-runs@v2
+        # Third-party action duy nhất trong repo, lại giữ `actions: write` (xoá
+        # được toàn bộ lịch sử CI) nên ghim theo commit SHA thay vì tag @v2 có
+        # thể bị dịch. SHA này là tag v2 == v2.1.1.
+        uses: Mattraks/delete-workflow-runs@c732c95b191c298ce24f13aedb218cddf75a2d88 # v2.1.1
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
           retain_days: 7
+          # Sàn áp dụng CHO TỪNG workflow. GitHub còn đăng ký 8 workflow (kể cả
+          # ci.yml, Cleanup_Gateway_Lists.yml đã xoá khỏi main), nên sàn thực tế
+          # là tối đa 8 x 10 run.
           keep_minimum_runs: 10
+          # Chỉ xoá run đã xong xuôi; run `failure` và `action_required` được
+          # giữ lại để còn điều tra. Mặc định của action là ALL, tức là đang
+          # xoá cả log lỗi.
+          delete_run_by_conclusion_pattern: success,skipped,cancelled
+          dry_run: ${{ inputs.dry_run || false }}
