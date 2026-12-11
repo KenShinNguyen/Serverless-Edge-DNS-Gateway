@@ -20,54 +20,46 @@ list_group_urls() {
   '
 }
 
-# ============================================================================
-# Chuẩn hoá một dòng filter thành domain trần (adblock, hosts, plain domains).
-#
-# KHÔNG xử lý tiền tố "@@" ở đây: trong cú pháp AdBlock, "@@||example.com^" là
-# rule NGOẠI LỆ ("đừng chặn example.com"). Nếu chỉ cắt bỏ "@@" rồi trộn chung,
-# mọi domain mà tác giả filter cố ý mở chặn sẽ bị đẩy ngược vào blocklist.
-# extract_block_domains loại bỏ các rule @@ trước khi chuẩn hoá.
-# ============================================================================
-normalize_domains() {
-  awk '{
-    if (/^[[:space:]]*$/ || /^[!#]/) next
-    line = tolower($0)
-    sub(/^\|\|?/, "", line)
-    sub(/\^.*/, "", line)
-    sub(/[#!].*/, "", line)
-    sub(/\/.*/, "", line)
-    sub(/:.*/, "", line)
-    sub(/^[0-9.]+[[:space:]]+/, "", line)
-    gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-    if (line ~ /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/ && !seen[line]++) print line
-  }'
+# Chỉ chuyển quy tắc toàn tên miền sang DNS. Không bỏ phần path, port,
+# modifier hoặc ký tự đại diện để biến ngoại lệ hẹp thành chặn/mở cả site.
+extract_dns_domains() {
+  LC_ALL=C awk -v allow="$1" '
+    function domain(name, n, i, labels) {
+      if (length(name) > 253 || name ~ /^[0-9.]+$/) return 0
+      n = split(name, labels, /[.]/)
+      if (n < 2) return 0
+      for (i = 1; i <= n; i++)
+        if (length(labels[i]) < 1 || length(labels[i]) > 63 ||
+            labels[i] !~ /^[a-z0-9-]+$/ || labels[i] ~ /^-|-$/) return 0
+      return 1
+    }
+    function emit(name) {
+      sub(/[.]$/, "", name)
+      if (domain(name) && !seen[name]++) print name
+    }
+    {
+      line = tolower($0)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      if (!line || line ~ /^[!#]/) next
+      # A comment is only a comment after whitespace; example.org##... is cosmetic.
+      sub(/[[:space:]]+#.*/, "", line)
+      if (line ~ /^@@/) {
+        if (!allow) next
+        sub(/^@@/, "", line)
+      }
+      # Only DNS sinkholes map host aliases to a block rule. Never promote
+      # a URL-based rule or arbitrary address mapping to a site-wide block.
+      n = split(line, fields, /[[:space:]]+/)
+      if (n > 1) {
+        if (fields[1] ~ /^(0[.]0[.]0[.]0|127[.]0[.]0[.]1|::|::1)$/)
+          for (i = 2; i <= n; i++) emit(fields[i])
+        next
+      }
+      if (sub(/^[|][|]/, "", line)) sub(/\^$/, "", line)
+      emit(line)
+    }
+  '
 }
 
-# Chỉ giữ những rule THỰC SỰ chặn cả domain — hợp lệ ở tầng DNS.
-#
-# normalize_domains cắt bỏ mọi thứ sau ^ # / :, nên nếu không lọc trước thì các
-# rule dưới đây đều bị rút gọn thành một domain trần và biến thành lệnh chặn
-# toàn bộ trang, dù ý nghĩa gốc hẹp hơn nhiều:
-#
-#   vnexpress.net##.box-quangcao       (ẩn phần tử)        → chặn cả vnexpress.net
-#   vnexpress.net#@#.banner            (ngoại lệ cosmetic) → chặn cả vnexpress.net
-#   ||vnexpress.net^$popup             (chỉ chặn popup)    → chặn cả vnexpress.net
-#   ||shopee.vn^$third-party           (chỉ khi bên thứ 3) → chặn cả shopee.vn
-#   ||ads.com^$script,domain=other.vn  (chỉ trên other.vn) → chặn cả ads.com
-#
-# List dành cho trình duyệt (ABPVN, AdGuard base) đầy rule kiểu này, nên bỏ qua
-# chúng là bắt buộc. Đánh đổi: vài domain quảng cáo chỉ được khai báo kèm
-# modifier sẽ lọt lưới — chấp nhận được, vì chặn nhầm một trang lớn gây hậu quả
-# nặng hơn nhiều so với sót một domain quảng cáo.
-DNS_INCOMPATIBLE='#[@?$%]?#|\$|^[[:space:]]*/'
-
-# Từ một nguồn filter: lấy các domain BỊ CHẶN (bỏ rule ngoại lệ @@ và rule hẹp).
-extract_block_domains() {
-  { grep -vE "^[[:space:]]*@@|$DNS_INCOMPATIBLE" || true; } | normalize_domains
-}
-
-# Đọc nguồn allowlist: chấp nhận cả domain trần lẫn rule @@.
-extract_any_domains() {
-  { grep -vE "$DNS_INCOMPATIBLE" || true; } | sed 's/^[[:space:]]*@@//' | normalize_domains
-}
-
+extract_block_domains() { extract_dns_domains 0; }
+extract_any_domains() { extract_dns_domains 1; }

@@ -73,8 +73,8 @@ def request(url, token="", query=None):
         return body, response.headers
 
 
-def probe(url, domain, token=""):
-    query = build_query(domain)
+def probe(url, domain, token="", *, qtype=1):
+    query = build_query(domain, qtype=qtype)
     body, headers = request(url, token, query)
     rcode, ips = parse_response(body, query)
     return rcode, ips, headers

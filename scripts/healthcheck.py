@@ -52,6 +52,15 @@ def allowed(url, token, route="Pages"):
         )
 
 
+def check_service_bindings(url, token):
+    # A conforming resolver may return NOERROR with zero records for these types.
+    for qtype in (64, 65):
+        rcode, _, headers = probe(url, "google.com", token, qtype=qtype)
+        if rcode != 0 or headers.get("X-Blocked-Type"):
+            raise ValueError(f"Edge control google.com: type {qtype}, RCODE={rcode}, "
+                             f"edge_type_blocked={bool(headers.get('X-Blocked-Type'))}")
+
+
 def edge(base, token):
     with Path("rules/blocklists.txt").open() as file:
         fields = file.readline(128).split()
@@ -64,6 +73,7 @@ def edge(base, token):
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")
     allowed(base + "/dns-query", token)
+    check_service_bindings(base + "/dns-query", token)
 
 
 def gateway_endpoint():
@@ -122,8 +132,8 @@ def main():
     mode, = sys.argv[1:]
     base = os.environ.get("HEALTHCHECK_ENDPOINT", "").rstrip("/")
     if not base and mode == "edge":
-        print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
-        return 0
+        print("Cannot verify Edge: set HEALTHCHECK_ENDPOINT", file=sys.stderr)
+        return 1
     try:
         endpoint = https_url(base) if mode != "gateway-direct" else None
         if mode.startswith("gateway"):
