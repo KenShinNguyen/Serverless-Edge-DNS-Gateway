@@ -7,6 +7,12 @@ on:
   push:
     branches: [main]
     paths:
+      - update_lists.sh
+      - scripts/lib.sh
+      - scripts/check-rule-drop.mjs
+      - scripts/commit_push.sh
+      - scripts/healthcheck.py
+      - scripts/doh_probe.py
       - config.env
       - rules/custom_allowlists.txt
       - rules/sources/**
@@ -23,6 +29,10 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
+      - name: Require deployed DoH check before publishing
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+        run: test -n "$HEALTHCHECK_ENDPOINT" || { echo "Set HEALTHCHECK_ENDPOINT before publishing" >&2; exit 1; }
       - uses: actions/checkout@v6
       - uses: actions/cache@v4
         with:

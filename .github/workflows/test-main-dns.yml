@@ -1,0 +1,32 @@
+name: Main DNS regression tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/test-main-dns.yml'
+      - '.github/workflows/Update_DNS_Blocklists.yml'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'functions/**'
+      - 'rules/private_tlds.txt'
+      - 'demo_multi_account_cron.js'
+      - 'config.env'
+      - 'update_lists.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: bash tests/feed-extraction.sh
+      - run: bash tests/edge-build-offline.sh
+      - run: node --test tests/gateway.test.mjs
+      - run: python3 tests/healthcheck-config.py
