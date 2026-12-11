@@ -42,5 +42,36 @@ class RequiredEndpoint(unittest.TestCase):
             self.assertEqual(doh_probe.probe("https://edge.example/dns-query", "example.org", qtype=65)[:2], (0, []))
 
 
+class ServedBlocklistHash(unittest.TestCase):
+    TEXT = "a" * 64
+    BINARY = "b" * 64
+
+    def run_edge(self, status):
+        line = f"# sorted-ascii-v1 sha256 {self.TEXT}\n"
+        with patch.object(healthcheck, "pages_health", return_value=status), \
+                patch.object(healthcheck, "probe", return_value=(3, [], {"X-Blocked": "doubleclick.net"})), \
+                patch.object(healthcheck, "allowed"), patch.object(healthcheck, "check_service_bindings"), \
+                patch.object(healthcheck.Path, "open", return_value=__import__("io").StringIO(line)):
+            healthcheck.edge("https://edge.example", "")
+
+    def test_r2_runtime_compares_source_hash_not_binary_hash(self):
+        self.run_edge({"ready": True, "rules_source": "r2", "runtime": "worker",
+                       "blocklist_sha256": self.BINARY, "source_sha256": self.TEXT})
+
+    def test_r2_runtime_with_other_source_fails_and_names_the_target(self):
+        with self.assertRaisesRegex(ValueError, "source_sha256=bbbbbbbbbbbb.*another branch"):
+            self.run_edge({"ready": True, "rules_source": "r2", "runtime": "worker",
+                           "blocklist_sha256": self.TEXT, "source_sha256": self.BINARY})
+
+    def test_r2_runtime_without_source_hash_is_a_configuration_error(self):
+        with self.assertRaises(healthcheck.DeploymentConfigurationError):
+            self.run_edge({"ready": True, "rules_source": "r2", "blocklist_sha256": self.BINARY})
+
+    def test_legacy_pages_keeps_blocklist_hash(self):
+        self.run_edge({"ready": True, "blocklist_sha256": self.TEXT})
+        with self.assertRaisesRegex(ValueError, "blocklist_sha256"):
+            self.run_edge({"ready": True, "blocklist_sha256": self.BINARY})
+
+
 if __name__ == "__main__":
     unittest.main()

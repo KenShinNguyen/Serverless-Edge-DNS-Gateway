@@ -61,14 +61,39 @@ def check_service_bindings(url, token):
                              f"edge_type_blocked={bool(headers.get('X-Blocked-Type'))}")
 
 
+def served_blocklist_hash(status):
+    """Return the /health field that hashes the same text this build produced.
+
+    The R2 runtime reports the binary snapshot in blocklist_sha256 and the
+    text blocklist it was compiled from in source_sha256. The legacy Pages
+    runtime serves the text file itself, so blocklist_sha256 is the text hash.
+    """
+    if status.get("rules_source") == "r2":
+        served = status.get("source_sha256")
+        if not served:
+            raise DeploymentConfigurationError(
+                "Endpoint loads R2 rules but reports no source_sha256; republish the R2 snapshot"
+            )
+        return "source_sha256", served
+    return "blocklist_sha256", status.get("blocklist_sha256")
+
+
 def edge(base, token):
     with Path("rules/blocklists.txt").open() as file:
         fields = file.readline(128).split()
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
     status = pages_health(base, token)
-    if not status["ready"] or status["blocklist_sha256"] != fields[-1]:
-        raise ValueError("Pages is not serving the expected blocklist")
+    served_field, served = served_blocklist_hash(status)
+    if not status.get("ready"):
+        raise ValueError("Endpoint is not ready")
+    if served != fields[-1]:
+        raise ValueError(
+            f"Endpoint (runtime={status.get('runtime')}, rules_source={status.get('rules_source')}, "
+            f"version={status.get('version')}) serves {served_field}={str(served)[:12]}, "
+            f"expected {fields[-1][:12]} from this build; if HEALTHCHECK_ENDPOINT is deployed "
+            "from another branch, point it at this branch's deployment"
+        )
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")

@@ -4,18 +4,6 @@ on:
   schedule:
     - cron: '0 */6 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - update_lists.sh
-      - scripts/lib.sh
-      - scripts/check-rule-drop.mjs
-      - scripts/commit_push.sh
-      - scripts/healthcheck.py
-      - scripts/doh_probe.py
-      - config.env
-      - rules/custom_allowlists.txt
-      - rules/sources/**
 
 permissions:
   contents: write
@@ -26,7 +14,10 @@ concurrency:
 
 jobs:
   update-lists:
-    if: github.ref == 'refs/heads/main'
+    # Production chạy từ nhánh mặc định (r2-production-gateway), pipeline đó
+    # publish snapshot R2 mà HEALTHCHECK_ENDPOINT đang phục vụ. main không
+    # còn bản deploy nào nên không được build, commit hay kiểm tra endpoint đó.
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     steps:
       - name: Require deployed DoH check before publishing
