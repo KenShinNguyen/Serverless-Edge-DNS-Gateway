@@ -25,7 +25,7 @@ test('Worker bundles private-TLD, redirect and geo-bypass rules without fetching
   const counts = worker.__internals.getBundledRuleCounts();
   assert.equal(counts.privateTld, 3);
   assert.equal(counts.redirect, 16);
-  assert.equal(counts.geoBypass, 1);
+  assert.equal(counts.geoBypass, 3);
 
   const requested = [];
   globalThis.fetch = async (input) => {

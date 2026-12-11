@@ -222,7 +222,7 @@ test('/debug is off unless DEBUG_ENABLED is set, and never prints an upstream in
   assert.equal(body.r2Snapshot.ruleCount, 3);
   assert.equal(body.privateTld.entries, 3);
   assert.equal(body.dnsRedirect.rules, 16);
-  assert.equal(body.geoBypass.entries, 1);
+  assert.equal(body.geoBypass.entries, 3);
 });
 
 test('/apple serves a mobileconfig whose UUIDs are stable for a host', async () => {
