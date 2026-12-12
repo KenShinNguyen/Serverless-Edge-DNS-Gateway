@@ -136,6 +136,7 @@ export class RuleSnapshotManager {
   // nên quá IN_FLIGHT_STALE_MS thì coi như đã chết và nạp lại.
   private inFlightOwner: ExecutionContext | null = null;
   private inFlightStartedAt = 0;
+  private loadGeneration = 0;
   private lastError: string | null = null;
 
   public async evaluate(
@@ -196,7 +197,7 @@ export class RuleSnapshotManager {
   }
 
   private triggerReload(bucket: R2Bucket, ctx: ExecutionContext): Promise<void> {
-    const load: Promise<void> = this.reloadInternal(bucket).finally(() => {
+    const load: Promise<void> = this.reloadInternal(bucket, ++this.loadGeneration).finally(() => {
       if (this.inFlight === load) {
         this.inFlight = null;
         this.inFlightOwner = null;
@@ -208,9 +209,11 @@ export class RuleSnapshotManager {
     return load;
   }
 
-  private async reloadInternal(bucket: R2Bucket): Promise<void> {
+  private async reloadInternal(bucket: R2Bucket, generation: number): Promise<void> {
     try {
       const manifestObj = await bucket.get("compiled/latest.json");
+      // A replacement load owns the state even if this request eventually finishes.
+      if (generation !== this.loadGeneration) return;
       if (!manifestObj) {
         this.lastError = "R2 latest manifest missing";
         this.nextCheckAt = Date.now() + ERROR_COOLDOWN_MS;
@@ -218,6 +221,7 @@ export class RuleSnapshotManager {
       }
 
       const manifest = (await manifestObj.json()) as Partial<RuleManifest>;
+      if (generation !== this.loadGeneration) return;
       if (
         !manifest ||
         typeof manifest.version !== "string" ||
@@ -252,6 +256,7 @@ export class RuleSnapshotManager {
       }
 
       const nextTable = await this.loadTable(bucket, manifest.key, manifest.sha256, manifest.rules);
+      if (generation !== this.loadGeneration) return;
       this.active = {
         version: manifest.version,
         sha256: manifest.sha256,
@@ -261,6 +266,7 @@ export class RuleSnapshotManager {
       this.lastError = null;
       this.nextCheckAt = Date.now() + REVALIDATE_MS;
     } catch (error) {
+      if (generation !== this.loadGeneration) return;
       this.lastError = error instanceof Error ? error.message.slice(0, 160) : "R2 snapshot load failed";
       this.nextCheckAt = Date.now() + ERROR_COOLDOWN_MS;
     }
@@ -291,7 +297,12 @@ export class RuleSnapshotManager {
     const edgeCache = cacheStorage?.default;
 
     if (edgeCache) {
-      const cached = await edgeCache.match(cacheKey);
+      let cached: Response | undefined;
+      try {
+        cached = await edgeCache.match(cacheKey);
+      } catch {
+        // A cache outage is a miss. R2 remains authoritative.
+      }
       if (cached) {
         try {
           return buildTable(await cached.arrayBuffer(), expectedRules);
@@ -309,15 +320,19 @@ export class RuleSnapshotManager {
     const table = buildTable(buffer, expectedRules);
 
     if (edgeCache) {
-      await edgeCache.put(
-        cacheKey,
-        new Response(buffer.slice(0), {
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "Cache-Control": "public, max-age=31536000, immutable",
-          },
-        })
-      );
+      try {
+        await edgeCache.put(
+          cacheKey,
+          new Response(buffer.slice(0), {
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Cache-Control": "public, max-age=31536000, immutable",
+            },
+          })
+        );
+      } catch {
+        // The verified table is usable even when the cache cannot store it.
+      }
     }
 
     return table;

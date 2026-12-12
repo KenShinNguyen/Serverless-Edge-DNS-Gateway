@@ -10,7 +10,7 @@ A DNS-over-HTTPS (DoH) resolver on **Cloudflare Workers** (Free plan). It blocks
 *   **Runs on the Free plan**: Workers Free allows 100,000 requests/day and 10 ms CPU per request. Every DoH query is one request, so set `DOH_TOKEN` to keep strangers from spending your quota.
 *   **Edge ad blocking**: ~350k domains from HaGeZi Pro, AdGuard DNS, OISD small, Mullvad DoH and more (sources in [rules/sources/](rules/sources)). GitHub Actions rebuilds every 6 hours, compiles to a binary and publishes it to R2; the Worker picks up a new snapshot within 5 minutes.
 *   **Wildcard matching, per-level allowlist precedence**: an entry blocks the domain and everything under it; the more specific entry always wins.
-*   **Gateway-required mode** (`GATEWAY_REQUIRED=true`): every query goes only to your Cloudflare Gateway DNS location and never leaks to a public resolver.
+*   **Gateway-required mode** (`GATEWAY_REQUIRED=true`) routes domains in `rules/mullvad_upstream.txt` through Gateway. Geo-bypass applies only when this mode is off. See the NextDNS and fail-open exceptions below.
 *   **Selective ECS (RFC 7871)**: client subnet (`/24`, `/48`) is added only for CDNs in `ECS_ALLOWLIST`, through a dedicated ECS-capable upstream.
 *   **Per-domain NextDNS routing**: send YouTube/Reddit (or your own list) to a NextDNS profile.
 *   **Geo-bypass, private-TLD blocking, CNAME redirects, early query-type filtering** (`ANY`, `AAAA`, `PTR`, `HTTPS`).

@@ -15,7 +15,7 @@ on:
         default: false
 
       apply_without_pages_precheck:
-        description: Apply after quota checks even when Pages is not ready
+        description: Apply after quota checks even when the Worker is not ready
         type: boolean
         default: false
 
@@ -25,7 +25,7 @@ on:
         default: false
 
       verify_r2_pages:
-        description: Verify R2 and Gateway enforcement through production Pages without writing
+        description: Verify R2 and Gateway enforcement through the primary Worker without writing
         type: boolean
         default: false
 
@@ -97,6 +97,7 @@ jobs:
           if [[ "$APPLY_GATEWAY" == true ]]; then
             test -n "$GATEWAY_CANARY_DOMAIN" || { echo 'Missing Actions variable GATEWAY_CANARY_DOMAIN'; exit 1; }
           fi
+          npm run compile-rules
           python3 scripts/healthcheck.py edge
           python3 scripts/healthcheck.py "$GATEWAY_CHECK_MODE-config"
       - name: Confirm rollout canary
@@ -140,7 +141,7 @@ jobs:
           GATEWAY_DOH_ENDPOINT: ${{ secrets.GATEWAY_DOH_ENDPOINT }}
           GATEWAY_CANARY_DOMAIN: ${{ vars.GATEWAY_CANARY_DOMAIN }}
         run: python3 scripts/healthcheck.py gateway-direct
-      - name: Verify R2 production Pages and Gateway
+      - name: Verify R2 production Worker and Gateway
         if: inputs.verify_r2_pages
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
@@ -151,9 +152,15 @@ jobs:
       # Pages là bản dự phòng: kiểm tra riêng địa chỉ của nó, vì
       # HEALTHCHECK_ENDPOINT trỏ vào Worker chính. Xác nhận runtime=pages,
       # snapshot R2 đúng hash, một domain bị chặn và một domain phân giải được.
+      - uses: actions/setup-node@v6
+        if: inputs.verify_pages_fallback
+        with:
+          node-version: '24'
       - name: Verify standby Pages without writing
         if: inputs.verify_pages_fallback
         env:
           PAGES_HEALTHCHECK_ENDPOINT: ${{ vars.PAGES_HEALTHCHECK_ENDPOINT }}
           DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
-        run: python3 scripts/healthcheck.py pages
+        run: |
+          npm run compile-rules
+          python3 scripts/healthcheck.py pages

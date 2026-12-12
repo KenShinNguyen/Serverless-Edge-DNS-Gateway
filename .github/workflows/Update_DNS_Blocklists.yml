@@ -80,6 +80,11 @@ jobs:
           [[ -n "$run_id" ]] || { echo "R2 publish run did not start" >&2; exit 1; }
           echo "Waiting for R2 publish run $run_id"
           gh run watch "$run_id" --exit-status --interval 15
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Compile expected snapshot from the published lists
+        run: npm run compile-rules
       - name: Verify deployed DoH
         env:
           HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}

@@ -82,6 +82,10 @@ class EdgeTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         os.chdir(self.tmp.name)
         Path("rules").mkdir()
+        Path("dist/rules").mkdir(parents=True)
+        Path("dist/rules/latest.json").write_text(json.dumps({
+            "sha256": "c" * 64, "sourceSha256": self.SHA
+        }))
         Path("rules/blocklists.txt").write_text(f"# sorted-ascii-v1 2 {self.SHA}\nads.example\n")
 
     def tearDown(self):
@@ -94,7 +98,7 @@ class EdgeTest(unittest.TestCase):
         return 0, ["142.250.1.1"], headers("application/dns-message")
 
     def test_passes_when_served_hash_matches(self):
-        status = {"ready": True, "source_sha256": self.SHA, "version": "abc", "runtime": "worker"}
+        status = {"ready": True, "source_sha256": self.SHA, "blocklist_sha256": "c" * 64, "version": "abc", "runtime": "worker"}
         with mock.patch.object(healthcheck, "worker_health", return_value=status), \
              mock.patch.object(healthcheck, "probe", side_effect=self.probe), \
              mock.patch("builtins.print"):
@@ -112,7 +116,7 @@ class EdgeTest(unittest.TestCase):
                 healthcheck.edge("https://w.example", "t")
 
     def test_unblocked_canary_fails(self):
-        status = {"ready": True, "source_sha256": self.SHA}
+        status = {"ready": True, "source_sha256": self.SHA, "blocklist_sha256": "c" * 64}
         with mock.patch.object(healthcheck, "worker_health", return_value=status), \
              mock.patch.object(healthcheck, "probe", return_value=(0, ["1.1.1.1"], headers("application/dns-message"))), \
              mock.patch("builtins.print"):
@@ -128,7 +132,12 @@ class PagesFallbackTest(EdgeTest):
             healthcheck.pages_fallback("https://p.example", "t")
 
     def test_passes_on_pages_with_r2(self):
-        self.run_check({"ready": True, "source_sha256": self.SHA, "runtime": "pages", "rules_source": "r2"})
+        self.run_check({"ready": True, "source_sha256": self.SHA, "blocklist_sha256": "c" * 64, "runtime": "pages", "rules_source": "r2"})
+
+    def test_stale_allowlist_on_pages_is_retryable(self):
+        with self.assertRaisesRegex(ValueError, "binary SHA-256 mismatch"):
+            self.run_check({"ready": True, "runtime": "pages", "rules_source": "r2",
+                            "source_sha256": self.SHA, "blocklist_sha256": "d" * 64})
 
     def test_text_fallback_means_missing_bucket_binding(self):
         with self.assertRaisesRegex(healthcheck.DeploymentConfigurationError, "RULES_BUCKET"):

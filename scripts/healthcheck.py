@@ -4,6 +4,7 @@
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import time
@@ -58,12 +59,13 @@ def allowed(url, token, route="Worker"):
         )
 
 
-def edge(base, token):
+def edge(base, token, *, status=None):
     with Path("rules/blocklists.txt").open() as file:
         fields = file.readline(128).split()
     if len(fields) != 4 or fields[1] != "sorted-ascii-v1":
         raise ValueError("Missing generated blocklist hash")
-    status = worker_health(base, token)
+    if status is None:
+        status = worker_health(base, token)
     print(f"Worker health: runtime={status.get('runtime')}, version={status.get('version')}", flush=True)
     if not status["ready"]:
         raise ValueError("Worker is not ready")
@@ -84,6 +86,19 @@ def edge(base, token):
         raise ValueError(
             f"Worker is serving blocklist {served[:12]}…, expected {fields[-1][:12]}…"
         )
+    # The source header covers only the blocklist. The compiled binary also
+    # includes the allowlist, so compare its digest from the same health response.
+    try:
+        manifest = json.loads(Path("dist/rules/latest.json").read_text())
+    except (OSError, ValueError) as error:
+        raise DeploymentConfigurationError("Run npm run compile-rules before checking the snapshot") from error
+    expected = manifest.get("sha256") if isinstance(manifest, dict) else None
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise DeploymentConfigurationError("Invalid binary digest in local manifest")
+    if manifest.get("sourceSha256") != fields[-1]:
+        raise DeploymentConfigurationError("Invalid or stale local manifest. Run npm run compile-rules")
+    if status.get("blocklist_sha256") != expected:
+        raise ValueError(f"Edge binary SHA-256 mismatch, expected {expected[:12]}…")
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")
@@ -102,7 +117,7 @@ def pages_fallback(base, token):
         raise DeploymentConfigurationError(
             f"PAGES_HEALTHCHECK_ENDPOINT reports runtime={status.get('runtime')}, expected pages"
         )
-    edge(base, token)
+    edge(base, token, status=status)
 
 
 def gateway_endpoint():
