@@ -74,6 +74,16 @@ jobs:
               ;;
           esac
 
+      - name: Restrict R2 writes to the default branch
+        if: steps.mode.outputs.action != 'dry-run' && steps.mode.outputs.action != 'verify'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::R2 writes require the default branch"
+            exit 1
+          fi
+
       - name: Validate action inputs
         env:
           ACTION: ${{ steps.mode.outputs.action }}

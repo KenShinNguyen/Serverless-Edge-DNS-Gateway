@@ -1,4 +1,5 @@
 import test from "node:test";
+import { makeRulesBucket } from "./helpers.mjs";
 import assert from "node:assert/strict";
 import { RuleSnapshotManager, ZeroCopyRuleTable } from "../src/rules-engine.ts";
 
@@ -102,3 +103,50 @@ test("stale cold load is replaced by a new one", async () => {
     Date.now = realNow;
   }
 });
+
+for (const outcome of ["success", "failure"]) {
+  test(`late ${outcome} from a superseded R2 load cannot change the active snapshot`, async t => {
+    const manager = new RuleSnapshotManager();
+    const old = await makeRulesBucket({ block: ["old.example"] });
+    const current = await makeRulesBucket({ block: ["new.example"] });
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const pending = manager.evaluate("old.example", {
+      async get(key) {
+        if (key !== "compiled/latest.json") {
+          started.resolve();
+          await resume.promise;
+          if (outcome === "failure") throw new Error("late R2 error");
+        }
+        return old.get(key);
+      }
+    }, {});
+    await started.promise;
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now + 16000);
+    assert.equal(await manager.evaluate("new.example", current, {}), "BLOCK");
+    const health = manager.getHealth();
+    resume.resolve();
+    await pending;
+    assert.deepEqual(manager.getHealth(), health);
+    assert.equal(await manager.evaluate("new.example", current, {}), "BLOCK");
+  });
+}
+
+for (const operation of ["match", "put"]) {
+  test(`cache.${operation} failure still activates verified R2 rules`, async t => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "caches");
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, "caches", previous);
+      else delete globalThis.caches;
+    });
+    const cache = { async match() {}, async put() {} };
+    const failure = t.mock.method(cache, operation, async () => { throw new Error("offline"); });
+    Object.defineProperty(globalThis, "caches", { configurable: true, value: { default: cache } });
+    const manager = new RuleSnapshotManager();
+    const bucket = await makeRulesBucket({ block: ["ads.example"] });
+    assert.equal(await manager.evaluate("ads.example", bucket, {}), "BLOCK");
+    assert.equal(failure.mock.callCount(), 1);
+    assert.equal(manager.getHealth().status, "ready");
+  });
+}

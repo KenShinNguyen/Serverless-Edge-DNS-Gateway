@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { GEO_BYPASS_DOMAINS } from '../src/bundled-rules.ts';
 import { query, rcodeOf, makeRulesBucket } from './helpers.mjs';
 
 // Các test này từng chạy trên functions/[[path]].js — runtime Pages cũ đã
@@ -68,7 +69,6 @@ test('gateway mode with R2 binding: falls back to the second Gateway location, n
     ECS_MODE: 'force'
   };
   const calls = [];
-  const original = query({ questions: [{ name: 'x.com', type: 1 }] });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push([url, options.redirect, options.body]);
     if (url === PRIMARY) throw new Error('primary unavailable');
@@ -81,15 +81,15 @@ test('gateway mode with R2 binding: falls back to the second Gateway location, n
   assert.equal(health.status, 503);
   assert.equal((await health.json()).rules_source, 'embedded-fallback');
 
-  const result = await call(worker, '/dns-query', env, {
-    method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
-  });
-  assert.equal(rcodeOf(await result.arrayBuffer()), 0);
-
-  // Truy vấn gửi đi phải là bản gốc từng byte: ECS_MODE='force' không được
-  // tiêm subnet của client, và geo-bypass không được chen vào, khi Gateway là
-  // bắt buộc.
-  assert.deepEqual(calls, [[PRIMARY, 'manual', original], [FALLBACK, 'manual', original]]);
+  for (const name of GEO_BYPASS_DOMAINS) {
+    const original = query({ questions: [{ name, type: 1 }] });
+    calls.length = 0;
+    const result = await call(worker, '/dns-query', env, {
+      method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
+    });
+    assert.equal(rcodeOf(await result.arrayBuffer()), 0);
+    assert.deepEqual(calls, [[PRIMARY, 'manual', original], [FALLBACK, 'manual', original]], name);
+  }
 });
 
 test('gateway fail-open: when every Gateway location fails, 1.1.1.2 answers instead of SERVFAIL', async t => {

@@ -142,3 +142,16 @@ Dấu hiệu nhận biết: `openssl s_client` trả về chứng chỉ của m�
 **Allowlist phải đặt ở cả hai tầng.** Gateway gỡ false positive bằng thứ tự policy (Allow nằm trên Block); edge gỡ bằng `rules/custom_allowlists.txt`. Hai cơ chế khác nhau, không biết đến nhau. Thêm vào một nơi thôi thì tầng còn lại vẫn chặn.
 
 **`X-Blocked` cho biết tầng nào chặn.** Response có header đó là edge chặn; không có mà vẫn hỏng là Gateway chặn.
+
+## Kiểm tra Pages dự phòng
+
+Đặt biến GitHub Actions `PAGES_HEALTHCHECK_ENDPOINT` thành URL gốc HTTPS của Pages.
+Giữ `HEALTHCHECK_ENDPOINT` trỏ tới Worker chính. Pages cần binding `RULES_BUCKET`
+tới cùng bucket R2 và dùng cùng Bearer token với bước kiểm tra Worker.
+Chạy **Update Gateway Security Lists** với riêng `verify_pages_fallback=true`
+trước khi chuyển tải. Bước này kiểm tra runtime, hash binary, chặn quảng cáo và phân giải DNS.
+
+Khi chạy thủ công tại thư mục gốc, dùng Node 24 và chạy `npm run compile-rules`
+ngay trước `python3 scripts/healthcheck.py edge` hoặc `python3 scripts/healthcheck.py pages`.
+Hash trong `dist/rules/latest.json` phải tương ứng với bản cần kiểm tra, kể cả khi rollback.
+Các thao tác ghi R2 (`publish`, `rollback`, `unrevoke`) yêu cầu nhánh mặc định.
