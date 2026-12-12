@@ -32,10 +32,6 @@ let UPSTREAM_ECS = 'https://dns.google/dns-query';
 let UPSTREAM_ECS_FALLBACK = 'https://dns11.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS = 'https://dns10.quad9.net/dns-query';
 let UPSTREAM_GEO_BYPASS_FALLBACK = 'https://dns.quad9.net/dns-query';
-// Dùng khi GATEWAY_FAIL_OPEN=true và mọi Gateway location đều lỗi. 1.1.1.2 là
-// resolver "Cloudflare for Families – malware", nên vẫn còn một lớp lọc bảo
-// mật cơ bản thay vì rơi thẳng về DNS không lọc. Ghi đè bằng GATEWAY_FAIL_OPEN_UPSTREAM.
-const UPSTREAM_GATEWAY_FAIL_OPEN = 'https://security.cloudflare-dns.com/dns-query';
 // Per-domain NextDNS route (env: UPSTREAM_NEXTDNS, NEXTDNS_DOMAINS). When
 // UPSTREAM_NEXTDNS is set, queries for the listed domains and their subdomains
 // go to that NextDNS profile instead of the normal path, so the profile's own
@@ -786,19 +782,55 @@ let lastGatewayFailure = null;
 // Số truy vấn đã được phục vụ qua đường fail-open trong isolate này (hiện ở /debug).
 let gatewayFailOpenCount = 0;
 
-function isHttpsUrl(value) {
-  if (!value) return false;
+// Only a configured NextDNS profile may be used as disaster recovery.
+// Reject arbitrary HTTPS URLs, bare public NextDNS and redirects. This checks
+// syntax, not account ownership or reachability.
+function gatewayFailOpen(env) {
+  const endpoint = env?.GATEWAY_FAIL_OPEN_UPSTREAM;
+  if (env?.GATEWAY_FAIL_OPEN !== 'true' || !endpoint) return false;
   try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password;
+    const url = new URL(endpoint);
+    return url.protocol === 'https:' && /^(doh3\.)?dns\.nextdns\.io$/.test(url.hostname) &&
+      /^\/[a-zA-Z0-9]{6}(?:\/[^/]*)?$/.test(url.pathname) &&
+      !url.port && !url.search && !url.hash && !url.username && !url.password;
   } catch {
     return false;
   }
 }
 
-function gatewayFailOpen(env) {
-  return env?.GATEWAY_FAIL_OPEN === 'true';
+// A refusal/redirect or an ambiguous response is not evidence of an outage.
+class NonRetryableUpstreamError extends Error {}
+
+// RFC 8914: a SERVFAIL can itself carry a policy or DNSSEC decision. Retry
+// only a plain failure or a single, unambiguous EDNS OPT. Other answers,
+// including REFUSED and NXDOMAIN, remain authoritative for this request.
+function retryableServfail(data: ArrayBuffer): boolean {
+  const v = new Uint8Array(data);
+  if ((v[3] & 15) !== 2 || (v[2] & 2) !== 0 || v[6] || v[7] || v[8] || v[9]) return false;
+  let off = skipQuestions(v, 1);
+  if (off < 0) return false;
+  if (v[10] === 0 && v[11] === 0) return off === v.length;
+  if (v[10] !== 0 || v[11] !== 1 || off + 11 > v.length ||
+      v[off] !== 0 || v[off + 1] !== 0 || v[off + 2] !== 41 ||
+      v[off + 5] !== 0 || v[off + 6] !== 0) return false;
+  const end = off + 11 + ((v[off + 9] << 8) | v[off + 10]);
+  if (end !== v.length) return false;
+  off += 11;
+  while (off < end) {
+    if (off + 4 > end) return false;
+    const kind = (v[off] << 8) | v[off + 1];
+    const size = (v[off + 2] << 8) | v[off + 3];
+    off += 4;
+    if (off + size > end) return false;
+    // EDE 22 / 23: authority unreachable / network error. Keep all others.
+    if (kind === 15) {
+      if (size < 2 || v[off] !== 0 || ![22, 23].includes(v[off + 1])) return false;
+    } else if (kind !== 12) return false; // EDNS padding only
+    off += size;
+  }
+  return true;
 }
+
 let lastNextDnsFailure = null;
 
 function recordGatewayFailure(location, error) {
@@ -832,13 +864,17 @@ async function forwardQuery(query, upstream, gatewayOnly = false, deadline = Dat
     body: query,
     signal: AbortSignal.timeout(budget)
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    if (gatewayOnly && res.status < 500 && ![408, 429].includes(res.status)) {
+      throw new NonRetryableUpstreamError(`HTTP ${res.status}`);
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
   const data = await res.arrayBuffer();
-  // Một câu trả lời không khớp truy vấn (sai ID, sai câu hỏi, không phải
-  // response) được coi như upstream lỗi để caller chuyển sang upstream kế tiếp,
-  // thay vì chuyển nguyên văn cho thiết bị.
+  // Không chuyển tiếp câu trả lời sai ID/câu hỏi. Trong chế độ Gateway,
+  // lỗi không rõ nguyên nhân này cũng không cho phép đổi resolver.
   const invalid = invalidDnsResponse(query, data);
-  if (invalid) throw new Error(`Invalid DNS response: ${invalid}`);
+  if (invalid) throw new NonRetryableUpstreamError(`Invalid DNS response: ${invalid}`);
   return data;
 }
 
@@ -881,35 +917,20 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined, deadl
     for (const location of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
       if (!isGatewayLocation(location)) continue;
       try {
-        return await forwardQuery(query, location, true, deadline);
+        const data = await forwardQuery(query, location, true, deadline);
+        if (!retryableServfail(data)) return data;
+        recordGatewayFailure(location, new Error('DNS SERVFAIL'));
       } catch (error) {
-        // Chỉ thử fallback Gateway được khai báo tường minh. Nhưng ghi lại lý do
-        // thất bại: nuốt lỗi ở đây khiến mọi sự cố upstream trông giống nhau
-        // (SERVFAIL trần), và một con HTTP 403 từ Gateway với một lỗi mạng dẫn
-        // tới hai hướng xử lý hoàn toàn khác nhau. Chỉ lưu thông điệp lỗi và
-        // location đã che, không bao giờ lưu nội dung truy vấn.
         recordGatewayFailure(location, error);
+        if (error instanceof NonRetryableUpstreamError) return buildServfail(query);
       }
     }
-    // Mọi Gateway location đều lỗi. Mặc định trả SERVFAIL (fail-closed). Với
-    // GATEWAY_FAIL_OPEN=true thì phân giải qua resolver công cộng có lọc
-    // malware (mặc định 1.1.1.2) để thiết bị không mất mạng hoàn toàn khi
-    // Gateway sập hoặc cấu hình sai; lớp chặn quảng cáo ở edge vẫn áp dụng
-    // vì nó chạy trước bước này. Truy vấn gốc được gửi đi, không chèn ECS.
     if (gatewayFailOpen(env)) {
-      // Khi GATEWAY_FAIL_OPEN_UPSTREAM được đặt, MỌI truy vấn fail-open chỉ đi
-      // tới đúng resolver đó (vd. một hồ sơ NextDNS) — không rơi tiếp sang
-      // resolver nào khác. Chưa đặt thì dùng 1.1.1.2 rồi Quad9.
-      const failOpenUpstreams = isHttpsUrl(env.GATEWAY_FAIL_OPEN_UPSTREAM)
-        ? [env.GATEWAY_FAIL_OPEN_UPSTREAM]
-        : [UPSTREAM_GATEWAY_FAIL_OPEN, UPSTREAM_GEO_BYPASS_FALLBACK];
-      for (const location of failOpenUpstreams) {
-        try {
-          const data = await forwardQuery(query, location, false, deadline);
-          gatewayFailOpenCount++;
-          return data;
-        } catch { /* thử resolver tiếp theo */ }
-      }
+      try {
+        const data = await forwardQuery(query, env.GATEWAY_FAIL_OPEN_UPSTREAM, true, deadline);
+        gatewayFailOpenCount++;
+        return data;
+      } catch { /* No further resolver after the configured profile. */ }
     }
     return buildServfail(query);
   }
@@ -1161,7 +1182,7 @@ async function handleRequest(request, context) {
       gatewayFailure: lastGatewayFailure,
       gatewayFailOpen: {
         enabled: gatewayFailOpen(context.env),
-        upstream: isHttpsUrl(context.env?.GATEWAY_FAIL_OPEN_UPSTREAM) ? maskUpstream(context.env.GATEWAY_FAIL_OPEN_UPSTREAM) : 'default',
+        upstream: gatewayFailOpen(context.env) ? 'NextDNS' : null,
         servedInIsolate: gatewayFailOpenCount
       },
       nextDns: { enabled: !!UPSTREAM_NEXTDNS, upstream: UPSTREAM_NEXTDNS ? new URL(UPSTREAM_NEXTDNS).hostname : null, domains: NEXTDNS_DOMAINS.size, lastFailure: lastNextDnsFailure },

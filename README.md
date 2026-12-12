@@ -34,7 +34,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** In Gateway mode it must be `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | In Gateway mode it is used only if it is also a Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Ordinary queries go only through Gateway, never a public resolver. Two deliberate exceptions: `NEXTDNS_DOMAINS` go to NextDNS, and with `GATEWAY_FAIL_OPEN=true` a failing Gateway hands over to the fail-open resolver. |
-| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | When every Gateway location fails, resolve through `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, e.g. a NextDNS profile; when set it is the only resolver used) — unset: 1.1.1.2 then Quad9 — instead of SERVFAIL. Set `false` for strict fail-closed. |
+| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Only retry transport failures, HTTP 408/429/5xx and plain or network-only SERVFAIL. Preserve policy replies. After all Gateway locations fail, use only the NextDNS profile in the Worker/Pages secret `GATEWAY_FAIL_OPEN_UPSTREAM`. Unset/invalid profile or `false`: return SERVFAIL; no public fallback. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstreams for ECS-eligible domains. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
 | `ECS_ALLOWLIST` | major CDNs | Comma-separated suffixes. |
