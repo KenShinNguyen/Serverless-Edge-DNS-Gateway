@@ -97,7 +97,16 @@ Những giá trị này **không** nằm trong `wrangler.jsonc` vì chúng là b
 npx wrangler secret put DOH_TOKEN            # token trên đường dẫn: /dns-query/<token>
 npx wrangler secret put DOH_ACCESS_TOKEN     # token Bearer cho healthcheck
 npx wrangler secret put UPSTREAM_PRIMARY     # URL Gateway DoH từ bước 3
+npx wrangler secret put GATEWAY_FAIL_OPEN_UPSTREAM   # URL DoH hồ sơ NextDNS
 ```
+
+Đặt secret riêng cho Worker và Pages R2 nếu dùng cả hai, **trước khi chuyển phiên bản**.
+Dùng URL hồ sơ dạng `https://dns.nextdns.io/<ID>` hoặc `https://doh3.dns.nextdns.io/<ID>`
+(ID gồm 6 chữ hoặc số, có thể thêm `/<thiết bị>`). Không đưa URL thật vào Git hoặc log.
+Với `GATEWAY_FAIL_OPEN=true`, trường `gateway_fail_open` trong `/health` chỉ xác nhận
+cấu hình đúng dạng, không xác nhận hồ sơ thuộc tài khoản nào hay đang hoạt động.
+Nếu thiếu/sai URL, mọi Gateway đều lỗi thì trả SERVFAIL, không chuyển DNS công cộng.
+Đặt `GATEWAY_FAIL_OPEN=false` để tắt đường dự phòng này.
 
 Hai biến không bí mật nhưng vẫn phải đặt tay, qua dashboard Worker → Settings → Variables:
 

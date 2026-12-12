@@ -34,7 +34,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** Ở chế độ Gateway phải là `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | Ở chế độ Gateway chỉ được dùng nếu cũng là một Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Truy vấn thường chỉ đi qua Gateway, không dùng resolver công cộng. Hai ngoại lệ có chủ đích: domain trong `NEXTDNS_DOMAINS` đi NextDNS, và khi `GATEWAY_FAIL_OPEN=true` thì Gateway lỗi sẽ chuyển sang resolver fail-open. |
-| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Khi mọi Gateway location lỗi, phân giải qua `GATEWAY_FAIL_OPEN_UPSTREAM` (**secret**, vd. hồ sơ NextDNS; khi đặt thì chỉ dùng duy nhất resolver này) — chưa đặt thì 1.1.1.2 rồi Quad9 — thay vì SERVFAIL. Đặt `false` để giữ fail-closed tuyệt đối. |
+| `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Chỉ thử lại khi lỗi kết nối, HTTP 408/429/5xx hoặc SERVFAIL trần/do lỗi mạng. Giữ nguyên phản hồi chặn theo chính sách. Khi mọi Gateway đều lỗi, chỉ dùng hồ sơ NextDNS trong secret `GATEWAY_FAIL_OPEN_UPSTREAM` của Worker/Pages. Thiếu/sai hồ sơ hoặc đặt `false`: trả SERVFAIL, không dùng DNS công cộng. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstream cho domain đủ điều kiện ECS. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
 | `ECS_ALLOWLIST` | các CDN lớn | Danh sách hậu tố, ngăn bằng dấu phẩy. |

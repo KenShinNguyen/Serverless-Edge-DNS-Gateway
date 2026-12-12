@@ -94,6 +94,7 @@ test('the per-query deadline stops trying upstreams once the budget is spent', a
   const env = {
     GATEWAY_REQUIRED: 'true',
     GATEWAY_FAIL_OPEN: 'true',
+    GATEWAY_FAIL_OPEN_UPSTREAM: 'https://dns.nextdns.io/test01',
     UPSTREAM_PRIMARY: 'https://a.cloudflare-gateway.com/dns-query',
     UPSTREAM_FALLBACK: 'https://b.cloudflare-gateway.com/dns-query'
   };

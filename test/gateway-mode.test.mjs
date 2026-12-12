@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GEO_BYPASS_DOMAINS } from '../src/bundled-rules.ts';
-import { query, rcodeOf, makeRulesBucket } from './helpers.mjs';
+import { query, rcodeOf, makeRulesBucket, response, opt } from './helpers.mjs';
 
 // Các test này từng chạy trên functions/[[path]].js — runtime Pages cũ đã
 // không còn phục vụ traffic nào. Nghĩa là đường Gateway, chỗ dễ hỏng nhất
@@ -92,56 +92,6 @@ test('gateway mode with R2 binding: falls back to the second Gateway location, n
   }
 });
 
-test('gateway fail-open: when every Gateway location fails, 1.1.1.2 answers instead of SERVFAIL', async t => {
-  const worker = await loadWorker();
-  const env = {
-    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
-    GATEWAY_REQUIRED: 'true',
-    GATEWAY_FAIL_OPEN: 'true',
-    UPSTREAM_PRIMARY: PRIMARY,
-    UPSTREAM_FALLBACK: FALLBACK
-  };
-  const calls = [];
-  const original = query({ questions: [{ name: 'example.com', type: 1 }] });
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    calls.push(url);
-    if (url.includes('cloudflare-gateway.com')) throw new Error('gateway down');
-    const answer = new Uint8Array(options.body.slice(0));
-    answer[2] |= 0x80;
-    return new Response(answer);
-  });
-
-  const result = await call(worker, '/dns-query', env, {
-    method: 'POST', body: original, headers: { 'CF-Connecting-IP': '203.0.113.7' }
-  });
-  assert.equal(rcodeOf(await result.arrayBuffer()), 0);
-  assert.deepEqual(calls, [PRIMARY, FALLBACK, 'https://security.cloudflare-dns.com/dns-query']);
-
-  // Lớp chặn ở edge vẫn chạy trước, không phụ thuộc Gateway.
-  calls.length = 0;
-  const blocked = await call(worker, '/dns-query', env, {
-    method: 'POST', body: query({ questions: [{ name: 'ads.example', type: 1 }] })
-  });
-  assert.equal(rcodeOf(await blocked.arrayBuffer()), 3);
-  assert.deepEqual(calls, []);
-});
-
-test('gateway fail-open falls through to Quad9, then SERVFAIL when everything is down', async t => {
-  const worker = await loadWorker();
-  const env = {
-    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }),
-    GATEWAY_REQUIRED: 'true',
-    GATEWAY_FAIL_OPEN: 'true',
-    UPSTREAM_PRIMARY: PRIMARY
-  };
-  const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url) => { calls.push(url); throw new Error('down'); });
-
-  const result = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
-  assert.equal(rcodeOf(await result.arrayBuffer()), 2);
-  assert.deepEqual(calls, [PRIMARY, 'https://security.cloudflare-dns.com/dns-query', 'https://dns.quad9.net/dns-query']);
-});
-
 test('gateway fail-open with GATEWAY_FAIL_OPEN_UPSTREAM sends everything to that resolver only', async t => {
   const worker = await loadWorker();
   const NEXTDNS = 'https://doh3.dns.nextdns.io/abc123';
@@ -172,4 +122,134 @@ test('gateway fail-open with GATEWAY_FAIL_OPEN_UPSTREAM sends everything to that
   const failed = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
   assert.equal(rcodeOf(await failed.arrayBuffer()), 2);
   assert.deepEqual(calls, [PRIMARY, NEXTDNS], 'no public resolver after the configured one');
+});
+
+const PROFILE = 'https://dns.nextdns.io/test01';
+const GATEWAY_ENV = {
+  GATEWAY_REQUIRED: 'true', GATEWAY_FAIL_OPEN: 'true', UPSTREAM_PRIMARY: PRIMARY,
+  UPSTREAM_FALLBACK: FALLBACK, GATEWAY_FAIL_OPEN_UPSTREAM: PROFILE
+};
+
+async function route(t, overrides, respond) {
+  const worker = await loadWorker();
+  const env = {
+    ...GATEWAY_ENV, ...overrides, RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] })
+  };
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, redirect: options.redirect, body: options.body });
+    return respond(url, options);
+  });
+  const send = async (body = query()) => {
+    calls.length = 0;
+    const path = env.DOH_TOKEN ? '/dns-query/' + env.DOH_TOKEN : '/dns-query';
+    const result = await call(worker, path, env, { method: 'POST', body });
+    return result.arrayBuffer();
+  };
+  return { send, calls, worker, env };
+}
+
+test('Gateway timeout → retryable SERVFAIL → NextDNS only, without ECS, redirects or private leaks', async t => {
+  const { send, calls, env, worker } = await route(t, { DEBUG_ENABLED: 'true', DOH_TOKEN: 'mock' }, url => {
+    if (url === PRIMARY) throw new Error('timeout');
+    return new Response(response({ flags: url === FALLBACK ? 0x8182 : 0x8180 }));
+  });
+  assert.equal(rcodeOf(await send()), 0);
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK, PROFILE]);
+  for (const c of calls) {
+    assert.equal(c.redirect, 'manual');
+    assert.deepEqual(c.body, query());
+  }
+  const blocked = query({ questions: [{ name: 'ads.example', type: 1 }] });
+  assert.equal(rcodeOf(await send(blocked)), 3);
+  assert.deepEqual(calls, []);
+  const debug = await call(worker, '/debug/mock', env, { method: 'GET' });
+  assert.equal(debug.status, 200);
+  assert.doesNotMatch(await debug.text(), /test01/);
+});
+
+test('retry plain SERVFAIL via secondary Gateway before NextDNS; refuse implicit public fallback', async t => {
+  const { send, calls } = await route(t, {}, url =>
+    new Response(response({ flags: url === PRIMARY ? 0x8182 : 0x8180 })));
+  assert.equal(rcodeOf(await send()), 0);
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK]);
+});
+
+test('policy answers, ambiguous extended errors and DNSSEC failures remain terminal', async t => {
+  let answer;
+  const { send, calls } = await route(t, {}, () => new Response(answer));
+  for (const code of [0, 3, 5]) {
+    answer = response({ flags: 0x8180 | code });
+    assert.deepEqual(await send(), answer);
+    assert.equal(calls.length, 1);
+  }
+  for (const ede of [6, 15, 16, 17, 18, 99]) {
+    answer = response({ flags: 0x8182, additional: [opt({ rdata: [0, 15, 0, 2, 0, ede] })] });
+    assert.deepEqual(await send(), answer);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('SERVFAIL with an empty OPT can retry, policy in a later option cannot', async t => {
+  let rdata = [];
+  const { send, calls } = await route(t, {}, url => url === PRIMARY
+    ? new Response(response({ flags: 0x8182, additional: [opt({ rdata })] }))
+    : new Response(response()));
+  for (const [data, code] of [[[], 0], [[0, 15, 0, 2, 0, 23], 0],
+    [[0, 15, 0, 2, 0, 23, 0, 15, 0, 2, 0, 15], 2]]) {
+    rdata = data;
+    assert.equal(rcodeOf(await send()), code);
+    assert.equal(calls.length, code ? 1 : 2);
+  }
+});
+
+test('HTTP denial/redirect cannot be bypassed; service downtime may retry', async t => {
+  let status = 403;
+  const { send, calls } = await route(t, {}, url => url === PRIMARY
+    ? new Response(null, { status })
+    : new Response(response()));
+  for (status of [302, 401, 403, 404, 451]) {
+    assert.equal(rcodeOf(await send()), 2);
+    assert.equal(calls.length, 1);
+  }
+  for (status of [408, 429, 503]) {
+    assert.equal(rcodeOf(await send()), 0);
+    assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK]);
+  }
+});
+
+test('missing/invalid profile or disabled fail-open never sends to a public resolver', async t => {
+  const { send, calls, env, worker } = await route(t, {}, () => { throw new Error('network down'); });
+  for (const profile of [undefined, '', 'https://dns.nextdns.io/', 'https://dns.nextdns.io/not-a-profile',
+    'https://example.org/test01', 'https://dns.nextdns.io.example.org/test01',
+    'http://dns.nextdns.io/test01', PROFILE + '?bad=1', PROFILE + '#fragment',
+    'https://user@dns.nextdns.io/test01', 'https://dns.nextdns.io:444/test01', PROFILE]) {
+    env.GATEWAY_FAIL_OPEN_UPSTREAM = profile;
+    if (profile === PROFILE) env.GATEWAY_FAIL_OPEN = 'false';
+    assert.equal(rcodeOf(await send()), 2);
+    assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK]);
+    const health = await call(worker, '/health', env, { method: 'GET' });
+    assert.equal((await health.json()).gateway_fail_open, false);
+  }
+});
+
+test('ambiguous or mismatched response never triggers handoff to another resolver', async t => {
+  const { send, calls } = await route(t, {}, () => new Response(new Uint8Array([0, 0])));
+  assert.equal(rcodeOf(await send()), 2);
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY]);
+});
+
+test('an outage preserves A, SVCB and HTTPS questions on the configured profile', async t => {
+  const { send, calls } = await route(t, {}, (url, options) => {
+    if (url !== PROFILE) return new Response(null, { status: 503 });
+    const answer = new Uint8Array(options.body.slice(0));
+    answer[2] |= 0x80;
+    return new Response(answer);
+  });
+  for (const type of [1, 64, 65]) {
+    const original = query({ questions: [{ name: 'app.example', type }] });
+    assert.equal(rcodeOf(await send(original)), 0);
+    assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK, PROFILE]);
+    assert.deepEqual(calls[2].body, original);
+  }
 });
