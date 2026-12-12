@@ -26,6 +26,25 @@ def json_reply(payload):
 
 
 class WorkerHealthTest(unittest.TestCase):
+    def test_required_edge_without_endpoint_fails_before_probing(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(sys, "argv", ["healthcheck.py", "edge"]), \
+             mock.patch.object(healthcheck, "request") as req, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(healthcheck.main(), 1)
+            self.assertIn("HEALTHCHECK_ENDPOINT", err.getvalue())
+            req.assert_not_called()
+
+    def test_gateway_direct_does_not_require_worker_endpoint(self):
+        direct = "https://abc.cloudflare-gateway.com/dns-query"
+        env = {"GATEWAY_DOH_ENDPOINT": direct, "GATEWAY_CANARY_DOMAIN": "blocked.example"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(sys, "argv", ["healthcheck.py", "gateway-direct"]), \
+             mock.patch.object(healthcheck, "gateway_canary") as canary, \
+             mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(healthcheck.main(), 0)
+            canary.assert_called_once_with(direct, "", "Gateway direct")
+
     def test_returns_json_payload(self):
         with mock.patch.object(healthcheck, "request", return_value=json_reply({"ready": True})):
             self.assertEqual(healthcheck.worker_health("https://w.example", "t"), {"ready": True})

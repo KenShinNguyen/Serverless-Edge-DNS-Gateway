@@ -174,11 +174,8 @@ def main():
     mode, = sys.argv[1:]
     endpoint_var = "PAGES_HEALTHCHECK_ENDPOINT" if mode == "pages" else "HEALTHCHECK_ENDPOINT"
     base = os.environ.get(endpoint_var, "").rstrip("/")
-    if not base and mode == "edge":
-        print("Edge health check skipped: HEALTHCHECK_ENDPOINT is unset")
-        return 0
-    if not base and mode == "pages":
-        print("Configuration error: Missing Actions variable PAGES_HEALTHCHECK_ENDPOINT", file=sys.stderr)
+    if not base and mode in ("edge", "pages"):
+        print(f"Configuration error: Missing Actions variable {endpoint_var}", file=sys.stderr)
         return 1
     try:
         endpoint = https_url(base) if mode != "gateway-direct" else None
