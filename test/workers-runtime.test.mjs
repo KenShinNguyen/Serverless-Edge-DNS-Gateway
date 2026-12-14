@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { GEO_BYPASS_DOMAINS } from '../src/bundled-rules.ts';
 import assert from 'node:assert/strict';
 import { query, response, record, rcodeOf } from './helpers.mjs';
 
@@ -25,7 +26,7 @@ test('Worker bundles private-TLD, redirect and geo-bypass rules without fetching
   const counts = worker.__internals.getBundledRuleCounts();
   assert.equal(counts.privateTld, 3);
   assert.equal(counts.redirect, 16);
-  assert.equal(counts.geoBypass, 3);
+  assert.equal(counts.geoBypass, GEO_BYPASS_DOMAINS.length);
 
   const requested = [];
   globalThis.fetch = async (input) => {
@@ -42,9 +43,10 @@ test('Worker bundles private-TLD, redirect and geo-bypass rules without fetching
   assert.deepEqual(requested, []);
 });
 
-test('x.com uses Quad9 no-ECS and falls back when the primary geo resolver fails', async () => {
+test('a bundled geo-bypass domain uses Quad9 no-ECS and falls back when the primary geo resolver fails', async () => {
   const worker = await loadWorker();
-  const original = query({ id: 0x2345, questions: [{ name: 'x.com', type: 1 }] });
+  const [name] = GEO_BYPASS_DOMAINS;
+  const original = query({ id: 0x2345, questions: [{ name, type: 1 }] });
   const calls = [];
   globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.url).toString();
@@ -53,8 +55,8 @@ test('x.com uses Quad9 no-ECS and falls back when the primary geo resolver fails
     if (url === 'https://dns.quad9.net/dns-query') {
       return new Response(response({
         id: 0x2345,
-        questions: [{ name: 'x.com', type: 1 }],
-        answers: [record({ name: 'x.com', rdata: [104, 244, 42, 1] })]
+        questions: [{ name, type: 1 }],
+        answers: [record({ name, rdata: [104, 244, 42, 1] })]
       }), { status: 200 });
     }
     throw new Error(`unexpected upstream ${url}`);

@@ -28,7 +28,6 @@ export const REDIRECT_RULE_ENTRIES: ReadonlyArray<readonly [string, string]> = [
 ];
 
 export const GEO_BYPASS_DOMAINS = [
-  "x.com",
   "topcashback.com",
   "ripplestream.cyou",
 ] as const;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { GEO_BYPASS_DOMAINS } from '../src/bundled-rules.ts';
 import assert from 'node:assert/strict';
 import { query, response, record, counts, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
 
@@ -91,7 +92,7 @@ test('a private TLD is refused locally', async () => {
 
 test('a Mullvad-listed domain goes to the geo-bypass upstream without ECS', async () => {
   const worker = await loadWorker();
-  const original = query({ questions: [{ name: 'api.x.com', type: 1 }] });
+  const original = query({ questions: [{ name: `api.${GEO_BYPASS_DOMAINS[0]}`, type: 1 }] });
   const calls = stubFetch(okUpstream(response({ answers: [record({ ttl: 300, rdata: [93, 184, 216, 34] })] })));
 
   const res = await call(worker, '/dns-query', { body: original });
@@ -222,7 +223,7 @@ test('/debug is off unless DEBUG_ENABLED is set, and never prints an upstream in
   assert.equal(body.r2Snapshot.ruleCount, 3);
   assert.equal(body.privateTld.entries, 3);
   assert.equal(body.dnsRedirect.rules, 16);
-  assert.equal(body.geoBypass.entries, 3);
+  assert.equal(body.geoBypass.entries, GEO_BYPASS_DOMAINS.length);
 });
 
 test('/apple serves a mobileconfig whose UUIDs are stable for a host', async () => {
