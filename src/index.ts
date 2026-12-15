@@ -52,6 +52,9 @@ let GEO_BYPASS_ALLOWLIST = new Set();
 // client DoH (iOS, trình duyệt) đã bỏ cuộc. Hết ngân sách thì trả SERVFAIL ngay.
 const UPSTREAM_TIMEOUT = 2000;
 const DNS_DEADLINE_MS = 4500;
+// Thời gian giữ lại cho hồ sơ NextDNS fail-open: hai Gateway chậm không được
+// dùng hết hạn chờ trước khi tới lượt nó.
+const GATEWAY_FAIL_OPEN_RESERVE_MS = 1000;
 // RFC 8484 không đặt trần, nhưng một truy vấn DNS thật hiếm khi quá vài trăm
 // byte. Chặn sớm để payload rác không tốn CPU phân tích.
 const MAX_QUERY_BYTES = 4096;
@@ -914,10 +917,12 @@ async function forwardGeoBypass(query, deadline = undefined) {
 async function resolveQuery(query, clientIP, domain = '', env = undefined, deadline = Date.now() + DNS_DEADLINE_MS) {
   if (gatewayRequired(env)) {
     if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
+    const failOpen = gatewayFailOpen(env);
+    const gatewayDeadline = failOpen ? deadline - GATEWAY_FAIL_OPEN_RESERVE_MS : deadline;
     for (const location of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
       if (!isGatewayLocation(location)) continue;
       try {
-        const data = await forwardQuery(query, location, true, deadline);
+        const data = await forwardQuery(query, location, true, gatewayDeadline);
         if (!retryableServfail(data)) return data;
         recordGatewayFailure(location, new Error('DNS SERVFAIL'));
       } catch (error) {
@@ -925,7 +930,7 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined, deadl
         if (error instanceof NonRetryableUpstreamError) return buildServfail(query);
       }
     }
-    if (gatewayFailOpen(env)) {
+    if (failOpen) {
       try {
         const data = await forwardQuery(query, env.GATEWAY_FAIL_OPEN_UPSTREAM, true, deadline);
         gatewayFailOpenCount++;
@@ -1316,6 +1321,7 @@ export const __internals = {
   injectECS,
   invalidDnsResponse,
   DNS_DEADLINE_MS,
+  GATEWAY_FAIL_OPEN_RESERVE_MS,
   UPSTREAM_TIMEOUT,
   stripOPT,
   ipv6ToBytes,

@@ -253,3 +253,24 @@ test('an outage preserves A, SVCB and HTTPS questions on the configured profile'
     assert.deepEqual(calls[2].body, original);
   }
 });
+
+test('two hanging Gateways still leave NextDNS its reserved share of the deadline', async t => {
+  const budgets = {};
+  const { send, calls } = await route(t, {}, (url, options) => {
+    if (url === PROFILE) {
+      budgets.profile = Date.now();
+      return new Response(response());
+    }
+    return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => reject(options.signal.reason));
+    });
+  });
+  // AbortSignal.timeout does not hold the event loop open in Node.
+  const keepAlive = setTimeout(() => {}, 10_000);
+  t.after(() => clearTimeout(keepAlive));
+  const started = Date.now();
+  assert.equal(rcodeOf(await send()), 0);
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK, PROFILE]);
+  const left = 4500 - (budgets.profile - started);
+  assert.ok(left >= 900, `NextDNS reached with only ${left} ms left`);
+});
