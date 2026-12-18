@@ -1,4 +1,4 @@
-# sorted-ascii-v1 361960 5ccd11ae39da5b7daa2be0c5101e4b07f38eea9c98a8e32e5d3e179286e93b92
+# sorted-ascii-v1 361954 33649b2f2abb5aacbc745fdc19e4cd0efc602b88d3740eaf71505f43f064244c
 0--4.com
 0--d.com
 0-0-0checkmate.com
@@ -72453,7 +72453,6 @@ cloudfam-analytics.anshubhardwaj966.workers.dev
 cloudfenceai.com
 cloudfilt.com
 cloudflare-analiytics.pages.dev
-cloudflare-dns.com
 cloudflare-gateway.com
 cloudflare.com.data.adobedc.net
 cloudflare.st
@@ -99473,7 +99472,6 @@ dns.glsoft.ai
 dns.gnb09.id
 dns.goertz.digital
 dns.goldplate.org
-dns.google
 dns.google.com
 dns.gord1402.xyz
 dns.goshawk22.uk
@@ -99745,7 +99743,6 @@ dns.netraptor.com.au
 dns.netrve.net
 dns.netvpn.net
 dns.neubsi.at
-dns.nextdns.io
 dns.nguyendn.com
 dns.nhtsky.com
 dns.nic.in
@@ -99836,7 +99833,6 @@ dns.qkc.fr
 dns.qpt.one
 dns.qq.com
 dns.qrtz.club
-dns.quad9.net
 dns.quanhd.net
 dns.quickline.ch
 dns.quiet.rocks
@@ -100145,8 +100141,6 @@ dns1.thylacine.co.nz
 dns1.timothy-dev.com
 dns1.understandingcyber.co.uk
 dns1.wyss.network
-dns10.quad9.net
-dns11.quad9.net
 dns12.quad9.net
 dns13.quad9.net
 dns19.854000.xyz
