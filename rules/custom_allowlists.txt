@@ -130,3 +130,13 @@ firebaseinstallations.googleapis.com
 firebaseremoteconfig.googleapis.com
 safebrowsing.brave.com
 m.stripe.network
+
+# Upstream DoH mà Worker chuyển tiếp tới (xem src/). Canary trong
+# scripts/compile-rules.mjs bắt buộc cloudflare-dns.com và dns.google không bị
+# chặn, nhưng nguồn HaGeZi doh-onlydomains chặn tất cả resolver DoH công cộng.
+cloudflare-dns.com
+dns.google
+dns.quad9.net
+dns10.quad9.net
+dns11.quad9.net
+dns.nextdns.io
