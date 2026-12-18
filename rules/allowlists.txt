@@ -601,6 +601,7 @@ client.texbank.ru
 client.vpb.ru
 client.yarinterbank.ru
 cloud.fsiblbd.com
+cloudflare-dns.com
 cmbank.ru
 cmbchina.com
 cmr.cl
@@ -758,6 +759,11 @@ dkb.de
 dkm.de
 dl.delivery.mp.microsoft.com
 dnb.no
+dns.google
+dns.nextdns.io
+dns.quad9.net
+dns10.quad9.net
+dns11.quad9.net
 do.dsp.mp.microsoft.com
 docfcu.org
 docs.microsoft.com
