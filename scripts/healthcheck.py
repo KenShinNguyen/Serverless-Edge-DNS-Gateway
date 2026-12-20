@@ -103,6 +103,24 @@ def edge(base, token, *, status=None):
         raise DeploymentConfigurationError("Invalid or stale local manifest. Run npm run compile-rules")
     if status.get("blocklist_sha256") != expected:
         raise ValueError(f"Edge binary SHA-256 mismatch, expected {expected[:12]}…")
+    edge_probes(base, token)
+
+
+def deployed_worker(base, token):
+    # R2 publishing runs independently and can advance while code rolls out.
+    expected = os.environ.get("GITHUB_SHA")
+    if not expected:
+        raise DeploymentConfigurationError("Missing GITHUB_SHA")
+    status = worker_health(base, token)
+    if status.get("runtime") != "worker" or status.get("version") != expected:
+        raise ValueError(f"Waiting for Worker version {expected[:12]}")
+    if status.get("ready") is not True or status.get("rules_source") != "r2":
+        raise ValueError("Deployed Worker is not ready with R2 rules")
+    edge_probes(base, token)
+    print(f"Verified Worker version {expected[:12]} with R2 rules")
+
+
+def edge_probes(base, token):
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")
@@ -178,7 +196,7 @@ def main():
     mode, = sys.argv[1:]
     endpoint_var = "PAGES_HEALTHCHECK_ENDPOINT" if mode == "pages" else "HEALTHCHECK_ENDPOINT"
     base = os.environ.get(endpoint_var, "").rstrip("/")
-    if not base and mode in ("edge", "pages"):
+    if not base and mode in ("edge", "pages", "deploy"):
         print(f"Configuration error: Missing Actions variable {endpoint_var}", file=sys.stderr)
         return 1
     try:
@@ -195,6 +213,7 @@ def main():
     token = os.environ.get("DOH_ACCESS_TOKEN") or os.environ.get("DOH_TOKEN", "")
     check = {
         "edge": edge,
+        "deploy": deployed_worker,
         "pages": pages_fallback,
         "gateway": gateway,
         "gateway-r2": lambda url, auth: gateway(url, auth, expect_r2=True),

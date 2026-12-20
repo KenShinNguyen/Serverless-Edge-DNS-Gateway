@@ -127,6 +127,7 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 npm ci
 npm run typecheck
 npm test               # node --test, không cần Cloudflare
+npm run test:integration  # biên dịch rule, đóng gói và kiểm thử Worker với R2 cục bộ và Gateway giả lập
 npm run compile-rules  # biên dịch rules/*.txt thành dist/rules/*.bin
 npm run benchmark-rules  # đo CPU và thời gian p50/p95/p99 trên Node cục bộ cho 100 lần nạp mỗi trường hợp, loại trừ thời gian đọc kho lưu trữ và mạng. Kết quả không đo hạn mức CPU của Workers.
 npm run deploy:dry     # wrangler deploy --dry-run

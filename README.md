@@ -127,6 +127,7 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 npm ci
 npm run typecheck
 npm test               # node --test, no Cloudflare needed
+npm run test:integration  # compile rules, bundle and test the Worker with local R2 and a mock Gateway
 npm run compile-rules  # compile rules/*.txt into dist/rules/*.bin
 npm run benchmark-rules  # local Node CPU and elapsed p50/p95/p99 for 100 loads per cache path, excluding storage and network I/O. These timings do not measure the Workers CPU quota.
 npm run deploy:dry     # wrangler deploy --dry-run

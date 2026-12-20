@@ -57,8 +57,8 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Compile binary rules
-        run: npm run compile-rules
+      - name: Compile rules and test the bundled Worker in Miniflare
+        run: npm run test:integration
 
   python:
     name: Python script tests

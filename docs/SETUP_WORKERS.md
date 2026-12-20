@@ -87,7 +87,9 @@ npx wrangler deploy
 
 Wrangler sẽ hỏi đăng nhập nếu chạy tay. Kết quả in ra URL `https://serverless-edge-dns-gateway.<subdomain>.workers.dev` — đó là endpoint DoH của bạn.
 
-Từ lần sau, workflow **Deploy Worker** tự deploy mỗi khi nhánh mặc định có commit.
+Workflow **Deploy Worker** kiểm thử bản đóng gói bằng Miniflare với R2 cục bộ trước khi triển khai. Sau khi triển khai, `python3 scripts/healthcheck.py deploy` kiểm tra `HEALTHCHECK_ENDPOINT` bằng Bearer token đã cấu hình. Worker phải báo đúng `GITHUB_SHA`, sẵn sàng với R2, chặn `doubleclick.net` và phân giải `google.com` ra IP công cộng.
+
+Nếu phiên bản cũ vẫn đang phục vụ hoặc R2 chưa sẵn sàng, workflow thử tối đa 10 lần, cách nhau 20 giây. Nếu bước xác minh thất bại, workflow báo lỗi và bản vừa triển khai vẫn hoạt động. Kiểm tra log trước khi quyết định rollback. Workflow cập nhật danh sách tiếp tục kiểm tra hash riêng vì R2 có thể thay đổi độc lập với mã Worker.
 
 ## 7. Secrets trên Worker
 
