@@ -339,3 +339,69 @@ test('missing R2 reports degraded health with unknown age', async () => {
   assert.equal(data.last_reload_success, null);
   assert.equal(data.last_reload_error, 'binding_unavailable');
 });
+
+const breaker = { GATEWAY_CIRCUIT_BREAKER: 'true' };
+
+test('three transport failures bypass only the failing location, then probe and recover', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let down = true;
+  const { send, calls, worker, env } = await route(t, breaker, url => {
+    if (url === PRIMARY && down) throw new Error('network down');
+    return new Response(response());
+  });
+  const health = async () => (await (await call(worker, '/health', env)).json()).gateway_circuits;
+  for (let i = 0; i < 3; i++) {
+    assert.equal(rcodeOf(await send()), 0);
+    assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK]);
+  }
+  now += 9999;
+  await send();
+  assert.deepEqual(calls.map(c => c.url), [FALLBACK]);
+  const status = await health();
+  assert.deepEqual(status.primary, { state: 'open', failures: 3, skipped: 1, retry_after_ms: 1 });
+  assert.equal(status.fallback.state, 'closed');
+  assert.doesNotMatch(JSON.stringify(status), /cloudflare-gateway/);
+  now++;
+  assert.equal((await health()).primary.state, 'half_open');
+  await send(); // failed probe opens another cooldown immediately
+  await send();
+  assert.deepEqual(calls.map(c => c.url), [FALLBACK]);
+  down = false;
+  now += 10000;
+  await send();
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY]);
+  assert.equal((await health()).primary.state, 'closed');
+});
+
+test('open locations still enforce the fail-open profile and local blocks', async t => {
+  const { send, calls, env } = await route(t, breaker, url => url === PROFILE
+    ? new Response(response()) : new Response(null, { status: 503 }));
+  for (let i = 0; i < 3; i++) await send();
+  assert.equal(rcodeOf(await send()), 0);
+  assert.deepEqual(calls.map(c => c.url), [PROFILE]);
+  assert.equal(rcodeOf(await send(query({ questions: [{ name: 'ads.example', type: 1 }] }))), 3);
+  assert.deepEqual(calls, []);
+  env.GATEWAY_FAIL_OPEN = 'false';
+  assert.equal(rcodeOf(await send()), 2);
+  assert.deepEqual(calls, []);
+  env.GATEWAY_CIRCUIT_BREAKER = 'false';
+  assert.equal(rcodeOf(await send()), 2);
+  assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK]);
+});
+
+test('policy, malformed replies and domain SERVFAIL never open a location', async t => {
+  let reply;
+  const { calls, send } = await route(t, breaker, url => url === PRIMARY ? reply() : new Response(response()));
+  for (reply of [
+    () => new Response(null, { status: 403 }),
+    () => new Response(new Uint8Array([0])),
+    () => new Response(response({ flags: 0x8183 })),
+    () => new Response(response({ flags: 0x8182 })),
+  ]) {
+    for (let i = 0; i < 4; i++) {
+      await send();
+      assert.equal(calls[0].url, PRIMARY);
+    }
+  }
+});

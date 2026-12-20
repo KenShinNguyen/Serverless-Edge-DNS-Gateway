@@ -35,6 +35,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** In Gateway mode it must be `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | In Gateway mode it is used only if it is also a Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Ordinary queries go only through Gateway, never a public resolver. Two deliberate exceptions: `NEXTDNS_DOMAINS` go to NextDNS, and with `GATEWAY_FAIL_OPEN=true` a failing Gateway hands over to the fail-open resolver. |
+| `GATEWAY_CIRCUIT_BREAKER` | `true` (wrangler) | In required Gateway mode, skip a location for 10 seconds after three consecutive transport errors or HTTP 408/429/5xx within 30 seconds. DNS replies (including SERVFAIL) do not count. Set to `false` to disable. |
 | `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Only retry transport failures, HTTP 408/429/5xx and plain or network-only SERVFAIL. Preserve policy replies. After all Gateway locations fail, use only the NextDNS profile in the Worker/Pages secret `GATEWAY_FAIL_OPEN_UPSTREAM`. Unset/invalid profile or `false`: return SERVFAIL; no public fallback. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstreams for ECS-eligible domains. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
@@ -117,6 +118,7 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 - `snapshot_age_seconds` measures time since the snapshot's `generatedAt`. `snapshot_overdue` becomes true at 24 hours. Both are null when age is unknown. Each run of `healthcheck.py` that checks Worker health warns in GitHub Actions if the snapshot is overdue or stale.
 - `last_reload_success` records the latest successful load or revalidation in UTC, even when the hash stays the same. `last_reload_error` is a safe error code that clears on recovery. Background refresh results may appear on the next request.
 - `rules_cache` counts binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. DNS queries served from memory do not increment these counters.
+- `gateway_circuits.primary` and `.fallback` show per-isolate state, failures, skipped attempts and retry delay in milliseconds. A disabled or unconfigured location reports `null`. A `closed` circuit accepts requests. An `open` circuit skips the location. In `half_open`, the next request probes it while other requests follow the configured fallback order. A failed probe restarts the cooldown. Without a usable Gateway or authorized fail-open profile, the Worker returns SERVFAIL immediately.
 - `gateway_fail_open_count` counts responses received from the fallback resolver after Gateway failure. This counter and the refresh history are local to the responding Worker isolate and reset on cold start.
 
 ---

@@ -35,6 +35,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_PRIMARY` | `https://cloudflare-dns.com/dns-query` | **Secret.** Ở chế độ Gateway phải là `https://<slug>.cloudflare-gateway.com/dns-query`. |
 | `UPSTREAM_FALLBACK` | `https://dns.quad9.net/dns-query` | Ở chế độ Gateway chỉ được dùng nếu cũng là một Gateway location. |
 | `GATEWAY_REQUIRED` | `true` (wrangler) | Truy vấn thường chỉ đi qua Gateway, không dùng resolver công cộng. Hai ngoại lệ có chủ đích: domain trong `NEXTDNS_DOMAINS` đi NextDNS, và khi `GATEWAY_FAIL_OPEN=true` thì Gateway lỗi sẽ chuyển sang resolver fail-open. |
+| `GATEWAY_CIRCUIT_BREAKER` | `true` (wrangler) | Trong chế độ Gateway bắt buộc, tạm bỏ qua từng Gateway 10 giây sau 3 lỗi kết nối hoặc HTTP 408/429/5xx liên tiếp trong 30 giây. Phản hồi DNS (kể cả SERVFAIL) không tính vào ngưỡng. Đặt `false` để tắt. |
 | `GATEWAY_FAIL_OPEN` | `true` (wrangler) | Chỉ thử lại khi lỗi kết nối, HTTP 408/429/5xx hoặc SERVFAIL trần/do lỗi mạng. Giữ nguyên phản hồi chặn theo chính sách. Khi mọi Gateway đều lỗi, chỉ dùng hồ sơ NextDNS trong secret `GATEWAY_FAIL_OPEN_UPSTREAM` của Worker/Pages. Thiếu/sai hồ sơ hoặc đặt `false`: trả SERVFAIL, không dùng DNS công cộng. |
 | `UPSTREAM_ECS` / `UPSTREAM_ECS_FALLBACK` | Google / `dns11.quad9.net` | Upstream cho domain đủ điều kiện ECS. |
 | `ECS_MODE` | `selective` | `selective` \| `off`. |
@@ -117,6 +118,7 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 - `snapshot_age_seconds` tính từ `generatedAt` của bộ quy tắc. Từ 24 giờ, `snapshot_overdue` chuyển thành `true`. Cả hai là `null` nếu không xác định được tuổi. Khi chạy, `healthcheck.py` cảnh báo trên GitHub Actions nếu bản đang dùng đã đủ 24 giờ hoặc có trạng thái `stale`.
 - `last_reload_success` là thời điểm UTC kiểm tra hoặc nạp thành công gần nhất, kể cả khi hash giữ nguyên. `last_reload_error` là mã lỗi hiện tại, trở về `null` khi phục hồi. Lần kiểm tra chạy nền có thể chỉ hiện kết quả ở truy vấn kế tiếp.
 - `rules_cache` đếm các lần truy cập cache nhị phân trong từng isolate. `hits` là số lần đọc bản hợp lệ, `misses` là số lần không tìm thấy, `read_errors` gồm lỗi đọc và dữ liệu hỏng, `write_errors` là số lỗi ghi. Truy vấn dùng bảng sẵn trong RAM không tăng các bộ đếm này.
+- `gateway_circuits.primary` và `.fallback` cho biết trạng thái, số lỗi, số lượt bỏ qua và thời gian chờ thử lại (ms) của từng Gateway trong mỗi isolate. Giá trị `null` nghĩa là chưa cấu hình hoặc đã tắt. Trạng thái `closed` nhận truy vấn bình thường, `open` tạm bỏ qua Gateway. Khi `half_open`, một truy vấn thử lại trong khi các truy vấn khác đi theo thứ tự dự phòng đã cấu hình. Nếu thử lại vẫn lỗi kết nối, Worker chờ thêm 10 giây. Nếu không còn Gateway khả dụng và không có hồ sơ fail-open được phép, Worker trả SERVFAIL ngay.
 - `gateway_fail_open_count` đếm phản hồi nhận từ DNS dự phòng sau lỗi Gateway. Bộ đếm và lịch sử nạp chỉ thuộc phiên Worker (isolate) đang trả lời, được đặt lại khi khởi động lạnh.
 
 ---
