@@ -112,6 +112,7 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 - `rules_status` có thể là `uninitialized`, `ready`, `stale` hoặc `degraded`. Khi làm mới thất bại, Worker vẫn dùng bản đã xác minh và báo `stale`. Trường `ready` vẫn có thể là `true`.
 - `snapshot_age_seconds` tính từ `generatedAt` của bộ quy tắc. Từ 24 giờ, `snapshot_overdue` chuyển thành `true`. Cả hai là `null` nếu không xác định được tuổi. Khi chạy, `healthcheck.py` cảnh báo trên GitHub Actions nếu bản đang dùng đã đủ 24 giờ hoặc có trạng thái `stale`.
 - `last_reload_success` là thời điểm UTC kiểm tra hoặc nạp thành công gần nhất, kể cả khi hash giữ nguyên. `last_reload_error` là mã lỗi hiện tại, trở về `null` khi phục hồi. Lần kiểm tra chạy nền có thể chỉ hiện kết quả ở truy vấn kế tiếp.
+- `rules_cache` đếm các lần truy cập cache nhị phân trong từng isolate. `hits` là số lần đọc bản hợp lệ, `misses` là số lần không tìm thấy, `read_errors` gồm lỗi đọc và dữ liệu hỏng, `write_errors` là số lỗi ghi. Truy vấn dùng bảng sẵn trong RAM không tăng các bộ đếm này.
 - `gateway_fail_open_count` đếm phản hồi nhận từ DNS dự phòng sau lỗi Gateway. Bộ đếm và lịch sử nạp chỉ thuộc phiên Worker (isolate) đang trả lời, được đặt lại khi khởi động lạnh.
 
 ---
@@ -123,6 +124,7 @@ npm ci
 npm run typecheck
 npm test               # node --test, không cần Cloudflare
 npm run compile-rules  # biên dịch rules/*.txt thành dist/rules/*.bin
+npm run benchmark-rules  # đo CPU và thời gian p50/p95/p99 trên Node cục bộ cho 100 lần nạp mỗi trường hợp, loại trừ thời gian đọc kho lưu trữ và mạng. Kết quả không đo hạn mức CPU của Workers.
 npm run deploy:dry     # wrangler deploy --dry-run
 ```
 

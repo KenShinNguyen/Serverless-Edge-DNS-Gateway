@@ -161,6 +161,38 @@ for (const operation of ["match", "put", "slow put"]) {
     }
     await Promise.all(tasks);
     assert.equal(failure.mock.callCount(), 1);
+    assert.deepEqual(manager.getCacheStats(), operation === "match"
+      ? { hits: 0, misses: 0, read_errors: 1, write_errors: 0 }
+      : { hits: 0, misses: 1, read_errors: 0, write_errors: 1 });
     assert.equal(manager.getHealth().status, "ready");
   });
 }
+
+test("consuming the cache response preserves the active table and supports a second cold load", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "caches", previous);
+    else delete globalThis.caches;
+  });
+  let stored;
+  const cache = {
+    async match() { return stored && new Response(stored); },
+    async put(_key, response) { stored = await response.arrayBuffer(); }
+  };
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: { default: cache } });
+  const bucket = await makeRulesBucket({ block: ["ads.example"], allow: ["good.ads.example"] });
+  const reads = t.mock.method(bucket, "get");
+  const tasks = [];
+  const ctx = { waitUntil(task) { tasks.push(task); } };
+  for (const hit of [false, true]) {
+    const manager = new RuleSnapshotManager();
+    assert.equal(await manager.evaluate("ads.example", bucket, ctx), "BLOCK");
+    await Promise.all(tasks.splice(0));
+    assert.equal(await manager.evaluate("good.ads.example", bucket, ctx), "ALLOW");
+    assert.equal(await manager.evaluate("sub.ads.example", bucket, ctx), "BLOCK");
+    assert.deepEqual(manager.getCacheStats(), {
+      hits: Number(hit), misses: Number(!hit), read_errors: 0, write_errors: 0
+    });
+  }
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0].endsWith(".bin")).length, 1);
+});

@@ -112,6 +112,7 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 - `rules_status` is `uninitialized`, `ready`, `stale` or `degraded`. A failed refresh leaves the verified snapshot active with status `stale`. The Worker can still report `ready: true`.
 - `snapshot_age_seconds` measures time since the snapshot's `generatedAt`. `snapshot_overdue` becomes true at 24 hours. Both are null when age is unknown. Each run of `healthcheck.py` that checks Worker health warns in GitHub Actions if the snapshot is overdue or stale.
 - `last_reload_success` records the latest successful load or revalidation in UTC, even when the hash stays the same. `last_reload_error` is a safe error code that clears on recovery. Background refresh results may appear on the next request.
+- `rules_cache` counts binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. DNS queries served from memory do not increment these counters.
 - `gateway_fail_open_count` counts responses received from the fallback resolver after Gateway failure. This counter and the refresh history are local to the responding Worker isolate and reset on cold start.
 
 ---
@@ -123,6 +124,7 @@ npm ci
 npm run typecheck
 npm test               # node --test, no Cloudflare needed
 npm run compile-rules  # compile rules/*.txt into dist/rules/*.bin
+npm run benchmark-rules  # local Node CPU and elapsed p50/p95/p99 for 100 loads per cache path, excluding storage and network I/O. These timings do not measure the Workers CPU quota.
 npm run deploy:dry     # wrangler deploy --dry-run
 ```
 

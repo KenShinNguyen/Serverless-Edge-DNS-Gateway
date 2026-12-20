@@ -1148,6 +1148,7 @@ async function handleRequest(request, context) {
     return Response.json({
       ready,
       rules_status: snapshot.status,
+      rules_cache: ruleSnapshotManager.getCacheStats(),
       snapshot_age_seconds: ageSeconds,
       snapshot_overdue: ageSeconds === null ? null : ageSeconds >= 86400,
       last_reload_success: snapshot.checkedAtMs === null ? null : new Date(snapshot.checkedAtMs).toISOString(),
