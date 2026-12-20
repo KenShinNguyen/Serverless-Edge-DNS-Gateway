@@ -82,13 +82,13 @@ Rule flow: `Update DNS Blocklists` (every 6 h) → commit → dispatch `Compile 
 Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
                   │
                   ▼
-        Cloudflare Gateway (layer 2: HaGeZi TIF mini via CGPS
+        Cloudflare Gateway (layer 2: HaGeZi TIF mini + Phishing Army via CGPS
                   │          + Zero Trust Security Categories)
                   ▼
              Internet DNS
 ```
 
-[Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) uses [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (pinned commit) to push the `threat-intel` group to Gateway, minus the same allowlist as layer 1. It runs daily as a check and writes to Gateway only on a manual `apply` run or when the Actions variable `GATEWAY_AUTO_APPLY=true`. The Free plan allows 300,000 list items; [scripts/gateway_quota.py](scripts/gateway_quota.py) stops the run before that.
+[Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) uses [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (pinned commit) to push the `threat-intel` group to Gateway, minus the same allowlist as layer 1. It runs daily as a check and writes to Gateway only on a manual `apply` run or when the Actions variable `GATEWAY_AUTO_APPLY=true`. Before applying, [scripts/gateway_quota.py](scripts/gateway_quota.py) checks existing lists and enforces the lower of 300,000 entries and the configured `CLOUDFLARE_LIST_ITEM_LIMIT`.
 
 > [!WARNING]
 > If another CGPS instance runs on the same account, the two overwrite each other's lists. In that case use the built-in Security Categories (free, outside the quota) instead. Keep Gateway's default block response (`0.0.0.0`), not `127.0.0.1`.
