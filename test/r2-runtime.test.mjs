@@ -102,3 +102,50 @@ test('Workers entrypoint honors an R2 ALLOW rule over a broader blocked apex', a
   assert.equal(allowed.headers.get('x-blocked'), null);
   assert.equal(rcodeOf(await allowed.arrayBuffer()), 0);
 });
+
+test('slow R2 leaves time for Gateway and loads rules in the background', { timeout: 3000 }, async t => {
+  const { default: coldWorker } = await import('../src/index.ts?slow-r2');
+  const bucket = await makeBucket([['ads.example', 'BLOCK']]);
+  const resume = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const background = [];
+  let reads = 0;
+  const env = {
+    GATEWAY_REQUIRED: 'true',
+    UPSTREAM_PRIMARY: 'https://test.cloudflare-gateway.com/dns-query',
+    RULES_BUCKET: {
+      async get(key) {
+        if (key === 'compiled/latest.json') {
+          reads++;
+          started.resolve();
+          await resume.promise;
+        }
+        return bucket.get(key);
+      }
+    }
+  };
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, env.UPSTREAM_PRIMARY);
+    return new Response(answerTo(response({ answers: [record({ name: 'ads.example', rdata: [192, 0, 2, 1] })] }), init.body));
+  });
+  function request(name) {
+    return coldWorker.fetch(new Request('https://dns.example/dns-query', {
+      method: 'POST', body: query({ questions: [{ name, type: 1 }] })
+    }), env, { waitUntil(promise) { background.push(promise); } });
+  }
+
+  const owner = request('ads.example');
+  await started.promise;
+  const [forwarded, fallback] = await Promise.all([owner, request('doubleclick.net')]);
+  assert.equal(rcodeOf(await forwarded.arrayBuffer()), 0);
+  assert.equal(fallback.headers.get('x-blocked'), 'doubleclick.net');
+  assert.equal(reads, 1);
+  assert.equal(background.length, 1);
+
+  resume.resolve();
+  await background[0];
+  const blocked = await request('ads.example');
+  assert.equal(blocked.headers.get('x-blocked'), 'ads.example');
+  assert.equal(upstream.mock.callCount(), 1);
+  assert.equal(reads, 1);
+});
