@@ -82,13 +82,13 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 Thiết bị ──DoH──▶ Worker (lớp 1: quảng cáo/tracking, ECS, NextDNS)
                     │
                     ▼
-          Cloudflare Gateway (lớp 2: HaGeZi TIF mini qua CGPS
+          Cloudflare Gateway (lớp 2: HaGeZi TIF mini + Phishing Army qua CGPS
                     │          + Security Categories của Zero Trust)
                     ▼
                Internet DNS
 ```
 
-Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) dùng [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (ghim commit) để đẩy nhóm `threat-intel` lên Gateway, trừ đi cùng allowlist với lớp 1. Chạy hằng ngày ở chế độ kiểm tra; chỉ ghi lên Gateway khi chạy tay với `apply` hoặc khi Actions variable `GATEWAY_AUTO_APPLY=true`. Quota gói Free là 300.000 domain — [scripts/gateway_quota.py](scripts/gateway_quota.py) chặn trước khi vượt.
+Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) dùng [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (ghim commit) để đẩy nhóm `threat-intel` lên Gateway, trừ đi cùng allowlist với lớp 1. Chạy hằng ngày ở chế độ kiểm tra; chỉ ghi lên Gateway khi chạy tay với `apply` hoặc khi Actions variable `GATEWAY_AUTO_APPLY=true`. Trước khi ghi, [scripts/gateway_quota.py](scripts/gateway_quota.py) kiểm tra số danh sách hiện có và áp dụng mức thấp hơn giữa 300.000 mục và `CLOUDFLARE_LIST_ITEM_LIMIT` đã cấu hình.
 
 > [!WARNING]
 > Nếu một bản CGPS khác đang chạy trên cùng tài khoản, hai bên sẽ ghi đè list của nhau. Khi đó hãy dùng Security Categories có sẵn (miễn phí, không tính quota) thay cho workflow này. Giữ kiểu chặn mặc định của Gateway (`0.0.0.0`), không dùng `127.0.0.1`.

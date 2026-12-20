@@ -148,7 +148,7 @@ Trên iOS, cài xong **chưa đủ**: vào Settings → General → **VPN, DNS &
 
 Dấu hiệu nhận biết: `openssl s_client` trả về chứng chỉ của một CA lạ thay vì CA công cộng.
 
-**Trần của Cloudflare Gateway là 100 list × 1.000 mục = 100.000 domain.** Danh sách hiện tại hơn 370.000, nên phần nặng bắt buộc phải lọc ở edge. `config.env` phản ánh đúng sự phân chia này: `EDGE_GROUPS` nhận ads-tracking/privacy, `GATEWAY_GROUPS` chỉ nhận threat-intel (HaGeZi TIF mini, đã bao gồm danh sách fake).
+**Kiểm tra hạn mức Gateway trước khi đồng bộ.** `EDGE_GROUPS` gồm ads-tracking, privacy và security. `GATEWAY_GROUPS` chỉ nhận threat-intel (HaGeZi TIF Mini và Phishing Army). Danh sách Gateway không làm tăng kích thước snapshot R2 của Worker. Script tính tối đa 300 danh sách × 1.000 mục và kiểm tra số danh sách còn trống khi chạy `apply`. Nếu tài khoản có hạn mức thấp hơn, đặt secret `CLOUDFLARE_LIST_ITEM_LIMIT` tương ứng.
 
 **Allowlist phải đặt ở cả hai tầng.** Gateway gỡ false positive bằng thứ tự policy (Allow nằm trên Block); edge gỡ bằng `rules/custom_allowlists.txt`. Hai cơ chế khác nhau, không biết đến nhau. Thêm vào một nơi thôi thì tầng còn lại vẫn chặn.
 
