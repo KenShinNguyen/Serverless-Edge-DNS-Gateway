@@ -217,7 +217,7 @@ export class RuleSnapshotManager {
   }
 
   private triggerReload(bucket: R2Bucket, ctx: ExecutionContext): Promise<void> {
-    const load: Promise<void> = this.reloadInternal(bucket, ++this.loadGeneration).finally(() => {
+    const load: Promise<void> = this.reloadInternal(bucket, ++this.loadGeneration, ctx).finally(() => {
       if (this.inFlight === load) {
         this.inFlight = null;
         this.inFlightOwner = null;
@@ -229,7 +229,7 @@ export class RuleSnapshotManager {
     return load;
   }
 
-  private async reloadInternal(bucket: R2Bucket, generation: number): Promise<void> {
+  private async reloadInternal(bucket: R2Bucket, generation: number, ctx: ExecutionContext): Promise<void> {
     try {
       const manifestObj = await bucket.get("compiled/latest.json");
       // A replacement load owns the state even if this request eventually finishes.
@@ -275,7 +275,7 @@ export class RuleSnapshotManager {
         return;
       }
 
-      const nextTable = await this.loadTable(bucket, manifest.key, manifest.sha256, manifest.rules);
+      const nextTable = await this.loadTable(bucket, manifest.key, manifest.sha256, manifest.rules, ctx);
       if (generation !== this.loadGeneration) return;
       this.active = {
         version: manifest.version,
@@ -307,7 +307,8 @@ export class RuleSnapshotManager {
     bucket: R2Bucket,
     key: string,
     sha256: string,
-    expectedRules: number
+    expectedRules: number,
+    ctx: ExecutionContext
   ): Promise<ZeroCopyRuleTable> {
     const cacheKey = new Request(`https://r2-rules.internal/compiled/rules-${sha256}.bin`);
     const cacheStorage =
@@ -341,7 +342,8 @@ export class RuleSnapshotManager {
 
     if (edgeCache) {
       try {
-        await edgeCache.put(
+        // Không để ghi cache chậm làm hết thời gian chờ khi bảng đã hợp lệ.
+        const write = edgeCache.put(
           cacheKey,
           new Response(buffer.slice(0), {
             headers: {
@@ -350,6 +352,7 @@ export class RuleSnapshotManager {
             },
           })
         );
+        ctx.waitUntil(write.catch(() => {}));
       } catch {
         // The verified table is usable even when the cache cannot store it.
       }

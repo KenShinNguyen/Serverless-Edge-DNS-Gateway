@@ -133,19 +133,33 @@ for (const outcome of ["success", "failure"]) {
   });
 }
 
-for (const operation of ["match", "put"]) {
-  test(`cache.${operation} failure still activates verified R2 rules`, async t => {
+for (const operation of ["match", "put", "slow put"]) {
+  test(`verified R2 rules remain active despite cache failure (${operation})`, async t => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, "caches");
     t.after(() => {
       if (previous) Object.defineProperty(globalThis, "caches", previous);
       else delete globalThis.caches;
     });
     const cache = { async match() {}, async put() {} };
-    const failure = t.mock.method(cache, operation, async () => { throw new Error("offline"); });
+    const slow = operation === "slow put";
+    const pending = Promise.withResolvers();
+    const failure = t.mock.method(cache, slow ? "put" : operation, async () => {
+      if (slow) await pending.promise;
+      throw new Error("offline");
+    });
     Object.defineProperty(globalThis, "caches", { configurable: true, value: { default: cache } });
     const manager = new RuleSnapshotManager();
     const bucket = await makeRulesBucket({ block: ["ads.example"] });
-    assert.equal(await manager.evaluate("ads.example", bucket, {}), "BLOCK");
+    const tasks = [];
+    const ctx = { waitUntil(task) { tasks.push(task); } };
+    assert.equal(await manager.evaluate("ads.example", bucket, ctx), "BLOCK");
+    if (slow) {
+      assert.equal(manager.getHealth().status, "ready");
+      assert.equal(tasks.length, 1);
+      assert.equal(await manager.evaluate("ads.example", bucket, ctx), "BLOCK");
+      pending.resolve();
+    }
+    await Promise.all(tasks);
     assert.equal(failure.mock.callCount(), 1);
     assert.equal(manager.getHealth().status, "ready");
   });
