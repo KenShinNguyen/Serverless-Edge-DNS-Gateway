@@ -11,6 +11,7 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   const manifest = JSON.parse(await readFile('dist/rules/latest.json', 'utf8'));
   const gateway = 'https://mock.cloudflare-gateway.com/dns-query';
   const calls = [];
+  let unavailable = false;
   const mf = new Miniflare(await convertV4MiniflareOptions({
     workers: [{
       modules: true,
@@ -23,6 +24,7 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
       },
       async outboundService(request) {
         calls.push({ url: request.url, body: await request.arrayBuffer() });
+        if (unavailable) return new Response(null, { status: 503 });
         return new Response(response({
           questions: [{ name: 'google.com', type: 1 }],
           answers: [{ name: 'google.com', rdata: [192, 0, 2, 1] }]
@@ -76,4 +78,17 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   assert.equal(control.rcode, 0);
   assert.equal(counts(control.data).an, 1);
   assert.deepEqual(calls, [{ url: gateway, body: control.body }]);
+
+  // No fail-open profile is bound here. An outage must not use a public DNS server.
+  if (config.vars.GATEWAY_CIRCUIT_BREAKER === 'true') {
+    unavailable = true;
+    calls.length = 0;
+    for (let i = 0; i < 4; i++) assert.equal((await dns('google.com')).rcode, 2);
+    assert.deepEqual(calls.map(c => c.url), [gateway, gateway, gateway]);
+    const health = await mf.dispatchFetch(origin + '/health', { headers });
+    const { gateway_circuits } = await health.json();
+    assert.equal(gateway_circuits.primary.state, 'open');
+    assert.equal(gateway_circuits.primary.skipped, 1);
+    assert.equal(gateway_circuits.fallback, null);
+  }
 });

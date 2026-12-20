@@ -33,6 +33,7 @@
     // UPSTREAM_PRIMARY, DOH_TOKEN, DOH_ACCESS_TOKEN KHÔNG nằm ở đây: chúng là
     // bí mật, đặt bằng `wrangler secret put`.
     "GATEWAY_REQUIRED": "true",
+    "GATEWAY_CIRCUIT_BREAKER": "true",
     // Gateway lỗi hết thì phân giải qua GATEWAY_FAIL_OPEN_UPSTREAM (secret,
     // hồ sơ NextDNS) thay vì SERVFAIL toàn bộ.
     "GATEWAY_FAIL_OPEN": "true",

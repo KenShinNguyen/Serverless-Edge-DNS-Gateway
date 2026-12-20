@@ -1,4 +1,5 @@
 import { gatewayRequired, hasBearerToken, isGatewayLocation } from './gateway-mode.ts';
+import { GatewayCircuit } from './gateway-circuit.ts';
 import { RuleSnapshotManager } from './rules-engine.ts';
 import {
   PRIVATE_TLD_ENTRIES,
@@ -785,6 +786,24 @@ let lastGatewayFailure = null;
 // Số truy vấn đã được phục vụ qua đường fail-open trong isolate này (hiện ở /debug).
 let gatewayFailOpenCount = 0;
 
+const circuits = new Map<string, GatewayCircuit>();
+
+function gatewayCircuit(env, location: string) {
+  if (env.GATEWAY_CIRCUIT_BREAKER !== 'true') return null;
+  const key = new URL(location).origin;
+  let circuit = circuits.get(key);
+  if (!circuit) {
+    circuit = new GatewayCircuit();
+    circuits.set(key, circuit);
+  }
+  return circuit;
+}
+
+function circuitHealth(env, location: string) {
+  if (!gatewayRequired(env) || !isGatewayLocation(location)) return null;
+  return gatewayCircuit(env, location)?.health() ?? null;
+}
+
 // Only a configured NextDNS profile may be used as disaster recovery.
 // Reject arbitrary HTTPS URLs, bare public NextDNS and redirects. This checks
 // syntax, not account ownership or reachability.
@@ -919,16 +938,29 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined, deadl
     if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
     const failOpen = gatewayFailOpen(env);
     const gatewayDeadline = failOpen ? deadline - GATEWAY_FAIL_OPEN_RESERVE_MS : deadline;
-    for (const location of [env.UPSTREAM_PRIMARY, env.UPSTREAM_FALLBACK]) {
-      if (!isGatewayLocation(location)) continue;
+    const locations = [env.UPSTREAM_PRIMARY];
+    if (isGatewayLocation(env.UPSTREAM_FALLBACK) &&
+        new URL(env.UPSTREAM_FALLBACK).origin !== new URL(env.UPSTREAM_PRIMARY).origin) {
+      locations.push(env.UPSTREAM_FALLBACK);
+    }
+    for (const location of locations) {
+      if (Date.now() >= gatewayDeadline) break;
+      const circuit = gatewayCircuit(env, location);
+      const ticket = circuit?.acquire(UPSTREAM_TIMEOUT + 1000);
+      if (ticket === null) continue;
+      let data: ArrayBuffer;
       try {
-        const data = await forwardQuery(query, location, true, gatewayDeadline);
-        if (!retryableServfail(data)) return data;
-        recordGatewayFailure(location, new Error('DNS SERVFAIL'));
+        data = await forwardQuery(query, location, true, gatewayDeadline);
       } catch (error) {
+        circuit?.finish(ticket, !(error instanceof NonRetryableUpstreamError));
         recordGatewayFailure(location, error);
         if (error instanceof NonRetryableUpstreamError) return buildServfail(query);
+        continue;
       }
+      // Even a SERVFAIL may be specific to this domain. The endpoint replied.
+      circuit?.finish(ticket, false);
+      if (!retryableServfail(data)) return data;
+      recordGatewayFailure(location, new Error('DNS SERVFAIL'));
     }
     if (failOpen) {
       try {
@@ -1154,6 +1186,10 @@ async function handleRequest(request, context) {
       last_reload_success: snapshot.checkedAtMs === null ? null : new Date(snapshot.checkedAtMs).toISOString(),
       last_reload_error: reloadError,
       gateway_fail_open_count: gatewayFailOpenCount,
+      gateway_circuits: {
+        primary: circuitHealth(context.env, context.env?.UPSTREAM_PRIMARY),
+        fallback: circuitHealth(context.env, context.env?.UPSTREAM_FALLBACK)
+      },
       blocklist_sha256: blocklistHash,
       // Hash của file nguồn đã build ra snapshot này. blocklist_sha256 ở trên
       // là hash của binary, nên không so được với rules/blocklists.txt;
