@@ -14,3 +14,6 @@ Thumbs.db
 # Python bytecode (sinh ra khi chạy test/script)
 __pycache__/
 *.pyc
+
+# Per-source cache for update_lists.sh
+.cache/feeds/

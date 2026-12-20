@@ -65,7 +65,11 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `rules/blocklists.txt`, `rules/allowlists.txt` | Workflow | Generated — do not edit. Allowlist = your list + AdGuard's banks list; allowlisted domains are removed from the blocklist. |
 | `rules/private_tlds.txt`, `rules/redirect_rules.txt`, `rules/mullvad_upstream.txt` | You | Keep in sync with [src/bundled-rules.ts](src/bundled-rules.ts) — the Worker uses the bundled copy. |
 
-[update_lists.sh](update_lists.sh) aborts if any source fails, if fewer than 50,000 domains remain (`MIN_DOMAINS`), or if the blocklist shrinks by more than 20% (`max_drop_percent` on a manual run).
+[update_lists.sh](update_lists.sh) keeps a last known good copy per block feed URL in `.cache/feeds`. On download failure, zero extracted domains or a drop above 20%, the workflow warns and reuses a SHA-256 checked copy **under 24 hours old**. Other feeds can still update. HTTP 304 renews the verification timestamp. Fallback use never renews it.
+
+- Set the GitHub Actions variable `LKG_MAX_AGE_HOURS` in whole hours, or use `0` to disable fallback. The manual `max_drop_percent` applies to each feed and the combined list.
+- Updates stop if a required fallback is missing, corrupt or expired, all block feeds fail, or an allowlist download fails. A first run or cache eviction requires all sources to succeed.
+- The combined list must still meet the 50,000 domain minimum (`MIN_DOMAINS`), drop limit and 25 MiB size cap. GitHub Actions saves the cache only on job success. The age on `/health` covers the combined snapshot. See Update DNS Blocklists warnings for individual fallback ages.
 
 Rule flow: `Update DNS Blocklists` (every 6 h) → commit → dispatch `Compile and Publish Rules to R2` → `compiled/latest.json` points at `rules-<sha256>.bin` → the Worker loads it and verifies its SHA-256 first. Roll back by running the R2 workflow with `action=rollback`.
 
