@@ -65,7 +65,11 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `rules/blocklists.txt`, `rules/allowlists.txt` | Workflow | Sinh tự động — đừng sửa tay. Allowlist = danh sách riêng + danh sách ngân hàng của AdGuard; domain trong allowlist bị trừ khỏi blocklist. |
 | `rules/private_tlds.txt`, `rules/redirect_rules.txt`, `rules/mullvad_upstream.txt` | Bạn | Phải giữ đồng bộ với [src/bundled-rules.ts](src/bundled-rules.ts) — Worker dùng bản nhúng trong bundle. |
 
-Chốt an toàn của [update_lists.sh](update_lists.sh): huỷ cập nhật nếu bất kỳ nguồn nào lỗi, nếu còn dưới 50.000 domain (`MIN_DOMAINS`), hoặc nếu blocklist tụt quá 20% (`max_drop_percent` khi chạy tay).
+[update_lists.sh](update_lists.sh) lưu bản hợp lệ gần nhất (Last Known Good) theo từng URL chặn trong `.cache/feeds`. Nếu tải lỗi, không trích được tên miền hoặc số tên miền giảm quá 20%, workflow cảnh báo và dùng bản đã kiểm tra SHA-256 **dưới 24 giờ**. Các nguồn còn lại vẫn cập nhật. HTTP 304 xác nhận lại dữ liệu và gia hạn thời gian. Dùng bản dự phòng không gia hạn.
+
+- Đặt biến GitHub Actions `LKG_MAX_AGE_HOURS` để đổi giới hạn theo giờ nguyên, `0` để tắt dự phòng. `max_drop_percent` khi chạy tay áp dụng cho từng nguồn và danh sách tổng.
+- Dừng cập nhật nếu cần bản dự phòng mà cache thiếu, hỏng hoặc hết hạn, nếu mọi nguồn chặn đều lỗi, hoặc nếu tải allowlist thất bại. Lần đầu hoặc sau khi GitHub xoá cache cần tải thành công toàn bộ nguồn.
+- Danh sách tổng vẫn phải đạt ít nhất 50.000 tên miền (`MIN_DOMAINS`), không giảm quá ngưỡng cho phép và không vượt 25 MiB. GitHub Actions chỉ lưu cache khi job thành công. Tuổi snapshot trên `/health` tính cho cả bộ quy tắc. Xem cảnh báo trong lần chạy Update DNS Blocklists để biết tuổi từng nguồn dự phòng.
 
 Đường đi của rule: `Update DNS Blocklists` (6 giờ/lần) → commit → dispatch `Compile and Publish Rules to R2` → `compiled/latest.json` trỏ tới `rules-<sha256>.bin` → Worker nạp và kiểm SHA-256 trước khi dùng. Rollback: chạy tay workflow R2 với `action=rollback`.
 
