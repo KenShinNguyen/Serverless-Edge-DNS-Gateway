@@ -107,6 +107,13 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 | `/apple` | `.mobileconfig` profile, token embedded. |
 | `/debug` | Masked config and snapshot state (requires `DEBUG_ENABLED=true`). |
 
+### Reading `/health`
+
+- `rules_status` is `uninitialized`, `ready`, `stale` or `degraded`. A failed refresh leaves the verified snapshot active with status `stale`. The Worker can still report `ready: true`.
+- `snapshot_age_seconds` measures time since the snapshot's `generatedAt`. `snapshot_overdue` becomes true at 24 hours. Both are null when age is unknown. Each run of `healthcheck.py` that checks Worker health warns in GitHub Actions if the snapshot is overdue or stale.
+- `last_reload_success` records the latest successful load or revalidation in UTC, even when the hash stays the same. `last_reload_error` is a safe error code that clears on recovery. Background refresh results may appear on the next request.
+- `gateway_fail_open_count` counts responses received from the fallback resolver after Gateway failure. This counter and the refresh history are local to the responding Worker isolate and reset on cold start.
+
 ---
 
 ## 🧪 Development & testing

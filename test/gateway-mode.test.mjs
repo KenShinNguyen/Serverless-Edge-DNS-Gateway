@@ -163,6 +163,8 @@ test('Gateway timeout → retryable SERVFAIL → NextDNS only, without ECS, redi
   const blocked = query({ questions: [{ name: 'ads.example', type: 1 }] });
   assert.equal(rcodeOf(await send(blocked)), 3);
   assert.deepEqual(calls, []);
+  const health = await call(worker, '/health', env, { headers: { Authorization: 'Bearer mock' } });
+  assert.equal((await health.json()).gateway_fail_open_count, 1);
   const debug = await call(worker, '/debug/mock', env, { method: 'GET' });
   assert.equal(debug.status, 200);
   assert.doesNotMatch(await debug.text(), /test01/);
@@ -273,4 +275,67 @@ test('two hanging Gateways still leave NextDNS its reserved share of the deadlin
   assert.deepEqual(calls.map(c => c.url), [PRIMARY, FALLBACK, PROFILE]);
   const left = 4500 - (budgets.profile - started);
   assert.ok(left >= 900, `NextDNS reached with only ${left} ms left`);
+});
+
+test('health separates snapshot age, refresh failures and readiness', async t => {
+  const worker = await loadWorker();
+  const bucket = await makeRulesBucket({ block: ['ads.example'] });
+  const manifest = await (await bucket.get('compiled/latest.json')).json();
+  const generated = Date.parse(manifest.generatedAt);
+  let now = generated + 86400000 - 1000;
+  t.mock.method(Date, 'now', () => now);
+  const tasks = [];
+  const env = { RULES_BUCKET: bucket };
+  async function health() {
+    const res = await worker.fetch(new Request('https://edge.example/health'), env,
+      { waitUntil(task) { tasks.push(task); } });
+    await Promise.all(tasks.splice(0));
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
+  const first = await health();
+  assert.equal(first.snapshot_age_seconds, 86399);
+  assert.equal(first.snapshot_overdue, false);
+  assert.equal(first.gateway_fail_open_count, 0);
+  now += 1000;
+  assert.equal((await health()).snapshot_overdue, true);
+
+  now += 360000;
+  await health(); // revalidate in the background with the same SHA
+  const checked = await health();
+  assert.equal(checked.snapshot_age_seconds, 86760);
+  assert.equal(checked.last_reload_success, new Date(now).toISOString());
+  assert.equal(checked.rules_status, 'ready');
+
+  now += 360000;
+  env.RULES_BUCKET = { async get() { throw new Error('sensitive-value'); } };
+  await health();
+  const stale = await health();
+  assert.equal(stale.ready, true);
+  assert.equal(stale.rules_status, 'stale');
+  assert.equal(stale.last_reload_success, checked.last_reload_success);
+  assert.equal(stale.last_reload_error, 'reload_failed');
+  assert.doesNotMatch(JSON.stringify(stale), /sensitive-value/);
+
+  now += 61000;
+  manifest.generatedAt = new Date(now).toISOString();
+  env.RULES_BUCKET = bucket;
+  await health();
+  const recovered = await health();
+  assert.equal(recovered.snapshot_age_seconds, 0);
+  assert.equal(recovered.snapshot_overdue, false);
+  assert.equal(recovered.last_reload_error, null);
+  assert.equal(recovered.rules_status, 'ready');
+});
+
+test('missing R2 reports degraded health with unknown age', async () => {
+  const res = await call(await loadWorker(), '/health', {});
+  assert.equal(res.status, 503);
+  const data = await res.json();
+  assert.equal(data.rules_status, 'degraded');
+  assert.equal(data.snapshot_age_seconds, null);
+  assert.equal(data.snapshot_overdue, null);
+  assert.equal(data.last_reload_success, null);
+  assert.equal(data.last_reload_error, 'binding_unavailable');
 });
