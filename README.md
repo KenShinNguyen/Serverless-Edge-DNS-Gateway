@@ -15,6 +15,7 @@ A DNS-over-HTTPS (DoH) resolver on **Cloudflare Workers** (Free plan). It blocks
 *   **Per-domain NextDNS routing**: send YouTube/Reddit (or your own list) to a NextDNS profile.
 *   **Geo-bypass, private-TLD blocking, CNAME redirects, early query-type filtering** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Apple `.mobileconfig`** (iOS, macOS 26) and a static landing page.
+*   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies.
 *   **TTL-based caching**: `Cache-Control` follows the smallest record TTL (RFC 8484 §5.1, capped at 1 hour) so clients reuse answers.
 
 ---

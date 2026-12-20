@@ -15,6 +15,7 @@ Resolver DNS-over-HTTPS (DoH) chạy trên **Cloudflare Workers** (gói Free): c
 *   **Định tuyến NextDNS theo domain**: gửi YouTube/Reddit (hoặc danh sách tuỳ chọn) tới một hồ sơ NextDNS.
 *   **Geo-bypass, chặn TLD nội bộ, điều hướng CNAME, lọc loại truy vấn sớm** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Profile Apple** `.mobileconfig` (iOS, macOS 26) và trang landing tĩnh.
+*   **Khởi động lạnh**: Truy vấn DNS chờ tối đa 1 giây để nạp bộ quy tắc đầu tiên từ R2. Trong lúc Worker tiếp tục tải ở nền, bộ lọc quảng cáo tại edge chỉ dùng danh sách dự phòng nhúng sẵn. Truy vấn vẫn được chuyển tiếp theo cấu hình upstream.
 *   **Cache theo TTL**: header `Cache-Control` lấy từ TTL nhỏ nhất của bản ghi (RFC 8484 §5.1, tối đa 1 giờ) để client tái sử dụng câu trả lời.
 
 ---

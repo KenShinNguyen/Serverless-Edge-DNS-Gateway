@@ -110,7 +110,8 @@ const ERROR_COOLDOWN_MS = 60 * 1000;
 // Request chờ lần nạp lạnh của request khác: kiểm tra mỗi COLD_POLL_MS, tối đa
 // COLD_WAIT_MS rồi trả PASS (blocklist dự phòng nhúng sẵn và Gateway vẫn lọc).
 const COLD_POLL_MS = 10;
-const COLD_WAIT_MS = 3000;
+// Chừa 3,5 giây trong ngân sách DNS cho Gateway và fail-open.
+const COLD_WAIT_MS = 1000;
 const IN_FLIGHT_STALE_MS = 15 * 1000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
@@ -152,9 +153,13 @@ export class RuleSnapshotManager {
     const now = Date.now();
     if (!this.active) {
       if (now >= this.nextCheckAt) {
-        if (!this.hasLiveInFlight(now)) await this.triggerReload(bucket, ctx);
-        else if (this.inFlightOwner === ctx) await this.inFlight;
-        else await this.waitForOtherLoad();
+        if (!this.hasLiveInFlight(now)) this.triggerReload(bucket, ctx);
+        const deadline = now + COLD_WAIT_MS;
+        if (this.inFlightOwner === ctx && this.inFlight) {
+          await this.waitForOwnLoad(this.inFlight, ctx, deadline);
+        } else {
+          await this.waitForOtherLoad(deadline);
+        }
       }
     } else if (now >= this.nextCheckAt && !this.hasLiveInFlight(now)) {
       ctx.waitUntil(this.triggerReload(bucket, ctx));
@@ -188,11 +193,26 @@ export class RuleSnapshotManager {
     return this.inFlight !== null && now - this.inFlightStartedAt < IN_FLIGHT_STALE_MS;
   }
 
+  // Chỉ request sở hữu lần nạp mới được giữ nó chạy tiếp sau khi trả lời.
+  private async waitForOwnLoad(load: Promise<void>, ctx: ExecutionContext, deadline: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+    });
+    try {
+      await Promise.race([load, timeout]);
+      if (this.inFlight === load) ctx.waitUntil(load);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // Chờ lần nạp của request khác mà không await promise của nó.
-  private async waitForOtherLoad(): Promise<void> {
-    const deadline = Date.now() + COLD_WAIT_MS;
-    while (!this.active && this.inFlight && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, COLD_POLL_MS));
+  private async waitForOtherLoad(deadline: number): Promise<void> {
+    while (!this.active && this.inFlight) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(COLD_POLL_MS, remaining)));
     }
   }
 
