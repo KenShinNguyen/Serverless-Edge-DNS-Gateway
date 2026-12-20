@@ -131,6 +131,13 @@ export interface RuleSnapshotHealth {
 
 export class RuleSnapshotManager {
   private active: SnapshotState | null = null;
+  // Count binary cache lookups only. A manifest refresh may need no lookup.
+  private readonly cacheStats = { hits: 0, misses: 0, read_errors: 0, write_errors: 0 };
+
+  public getCacheStats() {
+    return { ...this.cacheStats };
+  }
+
   private nextCheckAt = 0;
   private inFlight: Promise<void> | null = null;
   // Workers không cho một request await promise do request khác tạo: nếu
@@ -334,13 +341,17 @@ export class RuleSnapshotManager {
       let cached: Response | undefined;
       try {
         cached = await edgeCache.match(cacheKey);
+        if (!cached) this.cacheStats.misses++;
       } catch {
-        // A cache outage is a miss. R2 remains authoritative.
+        this.cacheStats.read_errors++;
       }
       if (cached) {
         try {
-          return buildTable(await cached.arrayBuffer(), expectedRules);
+          const table = buildTable(await cached.arrayBuffer(), expectedRules);
+          this.cacheStats.hits++;
+          return table;
         } catch {
+          this.cacheStats.read_errors++;
           try { await edgeCache.delete(cacheKey); } catch { /* best-effort cache repair */ }
         }
       }
@@ -358,16 +369,17 @@ export class RuleSnapshotManager {
         // Không để ghi cache chậm làm hết thời gian chờ khi bảng đã hợp lệ.
         const write = edgeCache.put(
           cacheKey,
-          new Response(buffer.slice(0), {
+          // Response takes a snapshot of the bytes. Avoid a second full copy.
+          new Response(buffer, {
             headers: {
               "Content-Type": "application/octet-stream",
               "Cache-Control": "public, max-age=31536000, immutable",
             },
           })
         );
-        ctx.waitUntil(write.catch(() => {}));
+        ctx.waitUntil(write.catch(() => { this.cacheStats.write_errors++; }));
       } catch {
-        // The verified table is usable even when the cache cannot store it.
+        this.cacheStats.write_errors++;
       }
     }
 
