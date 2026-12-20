@@ -8,7 +8,7 @@ Resolver DNS-over-HTTPS (DoH) chạy trên **Cloudflare Workers** (gói Free): c
 ## ⚡ Tính năng
 
 *   **Chạy trên gói Free**: Workers Free cho 100.000 request/ngày và 10 ms CPU/request. Mỗi truy vấn DoH tính là một request, nên hãy đặt `DOH_TOKEN` để người lạ không dùng chùa hạn mức của bạn.
-*   **Chặn quảng cáo tại edge**: khoảng 350 nghìn domain từ HaGeZi Pro, AdGuard DNS, HaGeZi DoH, bản fork Mullvad DoH privacy… (danh sách nguồn ở [rules/sources/](rules/sources)). GitHub Actions build lại mỗi 6 giờ, biên dịch thành file nhị phân và publish lên R2; Worker tự nạp snapshot mới trong vòng 5 phút.
+*   **Chặn quảng cáo tại edge**: khoảng 400 nghìn domain từ HaGeZi Pro, AdGuard DNS, HostsVN, PhishTank + OpenPhish, URLHaus, bản fork Mullvad DoH privacy… (danh sách nguồn ở [rules/sources/](rules/sources)). GitHub Actions build lại mỗi 6 giờ, biên dịch thành file nhị phân và publish lên R2; Worker tự nạp snapshot mới trong vòng 5 phút.
 *   **So khớp wildcard, allowlist ưu tiên theo từng cấp**: một entry chặn cả domain lẫn mọi subdomain; entry cụ thể hơn luôn thắng (`foo.example.com` được mở vẫn vào được dù `example.com` bị chặn, và ngược lại).
 *   **Chế độ Gateway bắt buộc** (`GATEWAY_REQUIRED=true`): các domain trong `rules/mullvad_upstream.txt` vẫn đi qua Gateway. Geo-bypass chỉ hoạt động khi tắt chế độ này. Xem ngoại lệ NextDNS và fail-open bên dưới.
 *   **ECS chọn lọc (RFC 7871)**: chỉ chèn subnet client (`/24`, `/48`) cho các CDN trong `ECS_ALLOWLIST`, qua upstream hỗ trợ ECS riêng.
