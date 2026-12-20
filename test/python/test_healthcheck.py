@@ -25,6 +25,45 @@ def json_reply(payload):
     return json.dumps(payload).encode(), headers("application/json")
 
 
+class DeployHealthTest(unittest.TestCase):
+    base = "https://worker.example"
+    version = "a" * 40
+    ready = {"ready": True, "runtime": "worker", "version": version, "rules_source": "r2"}
+
+    def test_rollout_waits_for_exact_version_then_probes_both_routes(self):
+        settings = {"GITHUB_SHA": self.version, "HEALTHCHECK_ENDPOINT": self.base, "DOH_ACCESS_TOKEN": "test"}
+        with mock.patch.dict(os.environ, settings, clear=True), \
+             mock.patch.object(sys, "argv", ["healthcheck.py", "deploy"]), \
+             mock.patch.object(healthcheck.time, "sleep") as sleep, \
+             mock.patch.object(healthcheck, "worker_health", side_effect=[
+                 {**self.ready, "version": "b" * 40}, self.ready]), \
+             mock.patch.object(healthcheck, "probe", side_effect=[
+                 (3, [], {"X-Blocked": "doubleclick.net"}), (0, ["8.8.8.8"], {})]) as probe, \
+             mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(healthcheck.main(), 0)
+            sleep.assert_called_once_with(20)
+            self.assertEqual(probe.call_args_list, [
+                mock.call(self.base + "/dns-query", "doubleclick.net", "test"),
+                mock.call(self.base + "/dns-query", "google.com", "test"),
+            ])
+
+    def test_wrong_runtime_or_missing_snapshot_cannot_pass(self):
+        for change in ({"runtime": "pages"}, {"rules_source": "embedded-fallback"}, {"ready": False}):
+            with self.subTest(change=change), mock.patch.dict(os.environ, GITHUB_SHA=self.version), \
+                 mock.patch.object(healthcheck, "worker_health", return_value={**self.ready, **change}), \
+                 mock.patch.object(healthcheck, "probe") as probe:
+                with self.assertRaises(ValueError):
+                    healthcheck.deployed_worker(self.base, "test")
+                probe.assert_not_called()
+
+    def test_unblocked_canary_fails_deployment_check(self):
+        with mock.patch.dict(os.environ, GITHUB_SHA=self.version), \
+             mock.patch.object(healthcheck, "worker_health", return_value=self.ready), \
+             mock.patch.object(healthcheck, "probe", return_value=(0, ["8.8.8.8"], {})):
+            with self.assertRaisesRegex(ValueError, "not blocked"):
+                healthcheck.deployed_worker(self.base, "test")
+
+
 class WorkerHealthTest(unittest.TestCase):
     def test_required_edge_without_endpoint_fails_before_probing(self):
         with mock.patch.dict(os.environ, {}, clear=True), \

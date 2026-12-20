@@ -51,6 +51,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Test the bundled Worker before deployment
+        run: npm run test:integration
+
       - name: Deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKERS_API_TOKEN }}
@@ -66,3 +69,10 @@ jobs:
           }
           # GIT_SHA hiện ở /health (trường version) để biết commit nào đang chạy.
           npx wrangler deploy --var "GIT_SHA:$GITHUB_SHA"
+
+      - name: Verify deployed Worker version and DNS responses
+        timeout-minutes: 10
+        env:
+          HEALTHCHECK_ENDPOINT: ${{ vars.HEALTHCHECK_ENDPOINT }}
+          DOH_ACCESS_TOKEN: ${{ secrets.DOH_ACCESS_TOKEN || secrets.DOH_TOKEN }}
+        run: python3 scripts/healthcheck.py deploy

@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "test": "node --experimental-strip-types --test 'test/*.test.mjs'",
+    "test:integration": "npm run compile-rules && npm run deploy:dry && node --test test/worker.integration.mjs",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck",
     "benchmark-rules": "node scripts/benchmark-rules.mjs",
@@ -12,6 +13,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261208.1",
+    "miniflare": "5.20261208.1",
     "typescript": "^5.9.0",
     "wrangler": "^4.173.1"
   },
