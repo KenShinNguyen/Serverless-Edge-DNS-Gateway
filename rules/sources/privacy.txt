@@ -1,2 +1,1 @@
-https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/doh-onlydomains.txt
 https://raw.githubusercontent.com/KenShinNguyen/dns-blocklists/main/output/doh/doh_privacy.txt

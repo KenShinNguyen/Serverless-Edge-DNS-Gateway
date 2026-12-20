@@ -1,0 +1,4 @@
+# PhishTank + OpenPhish
+https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/main/assets/filter_30.txt
+# URLHaus
+https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/main/assets/filter_11.txt

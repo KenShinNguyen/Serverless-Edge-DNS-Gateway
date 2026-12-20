@@ -133,7 +133,7 @@ m.stripe.network
 
 # Upstream DoH mà Worker chuyển tiếp tới (xem src/). Canary trong
 # scripts/compile-rules.mjs bắt buộc cloudflare-dns.com và dns.google không bị
-# chặn, nhưng nguồn HaGeZi doh-onlydomains chặn tất cả resolver DoH công cộng.
+# chặn. Giữ ngoại lệ này khi thay đổi nguồn lọc.
 cloudflare-dns.com
 dns.google
 dns.quad9.net
