@@ -1130,14 +1130,29 @@ async function handleRequest(request, context) {
       return new Response('Method Not Allowed', { status: 405, headers: { ...headers, Allow: 'GET' } });
     }
     const bucket = context.env?.RULES_BUCKET;
-    if (bucket) await ruleSnapshotManager.evaluate('', bucket, context);
+    await ruleSnapshotManager.evaluate('', bucket, context);
     const snapshot = ruleSnapshotManager.getHealth();
     const ready = snapshot.active &&
       (!gatewayRequired(context.env) || isGatewayLocation(context.env?.UPSTREAM_PRIMARY));
+    const ageMs = snapshot.generatedAtMs === null ? null : Date.now() - snapshot.generatedAtMs;
+    const ageSeconds = ageMs === null || ageMs < 0 ? null : Math.floor(ageMs / 1000);
+    // Never expose raw R2 exception messages through /health.
+    const reloadError = !snapshot.error ? null
+      : snapshot.error === 'R2 bucket binding unavailable' ? 'binding_unavailable'
+      : snapshot.error === 'R2 latest manifest missing' ? 'manifest_missing'
+      : snapshot.error === 'Invalid latest.json schema' ? 'invalid_manifest'
+      : snapshot.error === 'Rule binary SHA-256 mismatch' ? 'digest_mismatch'
+      : 'reload_failed';
     const blocklistHash = snapshot.sha256;
     const rulesSource = snapshot.source;
     return Response.json({
       ready,
+      rules_status: snapshot.status,
+      snapshot_age_seconds: ageSeconds,
+      snapshot_overdue: ageSeconds === null ? null : ageSeconds >= 86400,
+      last_reload_success: snapshot.checkedAtMs === null ? null : new Date(snapshot.checkedAtMs).toISOString(),
+      last_reload_error: reloadError,
+      gateway_fail_open_count: gatewayFailOpenCount,
       blocklist_sha256: blocklistHash,
       // Hash của file nguồn đã build ra snapshot này. blocklist_sha256 ở trên
       // là hash của binary, nên không so được với rules/blocklists.txt;

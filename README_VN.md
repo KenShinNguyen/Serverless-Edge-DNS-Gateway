@@ -107,6 +107,13 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 | `/apple` | Profile `.mobileconfig`, tự nhúng token. |
 | `/debug` | Cấu hình đã che upstream, trạng thái snapshot (cần `DEBUG_ENABLED=true`). |
 
+### Đọc kết quả `/health`
+
+- `rules_status` có thể là `uninitialized`, `ready`, `stale` hoặc `degraded`. Khi làm mới thất bại, Worker vẫn dùng bản đã xác minh và báo `stale`. Trường `ready` vẫn có thể là `true`.
+- `snapshot_age_seconds` tính từ `generatedAt` của bộ quy tắc. Từ 24 giờ, `snapshot_overdue` chuyển thành `true`. Cả hai là `null` nếu không xác định được tuổi. Khi chạy, `healthcheck.py` cảnh báo trên GitHub Actions nếu bản đang dùng đã đủ 24 giờ hoặc có trạng thái `stale`.
+- `last_reload_success` là thời điểm UTC kiểm tra hoặc nạp thành công gần nhất, kể cả khi hash giữ nguyên. `last_reload_error` là mã lỗi hiện tại, trở về `null` khi phục hồi. Lần kiểm tra chạy nền có thể chỉ hiện kết quả ở truy vấn kế tiếp.
+- `gateway_fail_open_count` đếm phản hồi nhận từ DNS dự phòng sau lỗi Gateway. Bộ đếm và lịch sử nạp chỉ thuộc phiên Worker (isolate) đang trả lời, được đặt lại khi khởi động lạnh.
+
 ---
 
 ## 🧪 Phát triển & kiểm thử

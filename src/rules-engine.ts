@@ -99,6 +99,8 @@ export interface RuleManifest {
 }
 
 interface SnapshotState {
+  generatedAtMs: number | null;
+  checkedAtMs: number;
   version: string;
   sha256: string;
   sourceSha256: string | null;
@@ -116,6 +118,8 @@ const IN_FLIGHT_STALE_MS = 15 * 1000;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 export interface RuleSnapshotHealth {
+  generatedAtMs: number | null;
+  checkedAtMs: number | null;
   status: "uninitialized" | "ready" | "stale" | "degraded";
   sha256: string | null;
   sourceSha256: string | null;
@@ -179,6 +183,8 @@ export class RuleSnapshotManager {
   public getHealth(): RuleSnapshotHealth {
     const active = this.active !== null;
     return {
+      generatedAtMs: this.active?.generatedAtMs ?? null,
+      checkedAtMs: this.active?.checkedAtMs ?? null,
       status: active ? (this.lastError ? "stale" : "ready") : (this.lastError ? "degraded" : "uninitialized"),
       sha256: this.active?.sha256 ?? null,
       sourceSha256: this.active?.sourceSha256 ?? null,
@@ -256,6 +262,9 @@ export class RuleSnapshotManager {
         throw new Error("Invalid latest.json schema");
       }
 
+      // Revalidating the manifest does not reset the age of the rules.
+      const generated = typeof manifest.generatedAt === "string" ? Date.parse(manifest.generatedAt) : NaN;
+      const generatedAtMs = Number.isFinite(generated) ? generated : null;
       if (this.active && this.active.sha256 === manifest.sha256) {
         if (this.active.table.ruleCount !== manifest.rules) {
           throw new Error(
@@ -267,6 +276,8 @@ export class RuleSnapshotManager {
         // nhật metadata để /health không báo source_sha256 cũ.
         this.active = {
           ...this.active,
+          generatedAtMs,
+          checkedAtMs: Date.now(),
           version: manifest.version,
           sourceSha256: validSourceSha(manifest.sourceSha256) ?? this.active.sourceSha256,
         };
@@ -281,6 +292,8 @@ export class RuleSnapshotManager {
         version: manifest.version,
         sha256: manifest.sha256,
         sourceSha256: validSourceSha(manifest.sourceSha256),
+        generatedAtMs,
+        checkedAtMs: Date.now(),
         table: nextTable,
       };
       this.lastError = null;

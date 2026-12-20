@@ -45,6 +45,13 @@ class WorkerHealthTest(unittest.TestCase):
             self.assertEqual(healthcheck.main(), 0)
             canary.assert_called_once_with(direct, "", "Gateway direct")
 
+    def test_old_or_stale_snapshot_warns_without_failing_readiness(self):
+        payload = {"ready": True, "snapshot_overdue": True, "rules_status": "stale"}
+        with mock.patch.object(healthcheck, "request", return_value=json_reply(payload)), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(healthcheck.worker_health("https://w.example", "t"), payload)
+            self.assertEqual(output.getvalue().count("::warning::"), 2)
+
     def test_returns_json_payload(self):
         with mock.patch.object(healthcheck, "request", return_value=json_reply({"ready": True})):
             self.assertEqual(healthcheck.worker_health("https://w.example", "t"), {"ready": True})

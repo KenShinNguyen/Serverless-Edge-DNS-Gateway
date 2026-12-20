@@ -42,6 +42,10 @@ def worker_health(base, token):
         status = json.loads(body)
         if not isinstance(status, dict):
             raise ValueError("Worker /health returned an invalid JSON payload")
+        if status.get("snapshot_overdue") is True:
+            print("::warning::R2 snapshot is at least 24 hours old. Check blocklist updates and R2 publishing.")
+        if status.get("rules_status") == "stale":
+            print("::warning::R2 refresh failed. Worker is serving the last verified snapshot.")
         return status
     except json.JSONDecodeError:
         raise ValueError("Worker /health did not return JSON; check the production URL and deployment") from None
