@@ -17,7 +17,10 @@
   },
   "observability": {
     "enabled": true,
-    "head_sampling_rate": 0.05
+    // 100%: log gateway_fail_open / gateway_unavailable chỉ có giá trị nếu không
+    // bị lấy mẫu mất. ~25k request/ngày × ~4 KB ≈ 100 MB/ngày, dưới hạn mức
+    // 500 MB/ngày của gói Free (tính chung cả tài khoản).
+    "head_sampling_rate": 1
   },
   // Không khai cron ở đây: Worker không export handler `scheduled`, nên mỗi
   // lần cron nổ là một lần chạy thất bại trong im lặng. Và cron cũng không
@@ -37,9 +40,15 @@
     // Gateway lỗi hết thì phân giải qua GATEWAY_FAIL_OPEN_UPSTREAM (secret,
     // hồ sơ NextDNS) thay vì SERVFAIL toàn bộ.
     "GATEWAY_FAIL_OPEN": "true",
+    // Ba biến dưới (ECS_MODE, UPSTREAM_ECS, UPSTREAM_ECS_FALLBACK) cùng
+    // GEO_BYPASS_MODE, redirect_rules.txt và mullvad_upstream.txt chỉ có tác
+    // dụng khi GATEWAY_REQUIRED khác "true". Ở chế độ Gateway, Worker không gắn
+    // ECS, không geo-bypass, không redirect: mọi truy vấn đi Gateway nguyên vẹn.
+    // Giữ lại để tắt GATEWAY_REQUIRED là quay về cấu hình cũ ngay.
     "ECS_MODE": "selective",
     "UPSTREAM_ECS": "https://dns.google/dns-query",
     "UPSTREAM_ECS_FALLBACK": "https://dns11.quad9.net/dns-query",
+    // Chặn theo QTYPE và private TLD áp dụng ở MỌI chế độ, trước Gateway.
     "BLOCK_AAAA": "false",
     "BLOCK_HTTPS": "false",
     "BLOCK_ANY": "true",
