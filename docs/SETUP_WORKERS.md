@@ -100,7 +100,15 @@ npx wrangler secret put DOH_TOKEN            # token trên đường dẫn: /dns
 npx wrangler secret put DOH_ACCESS_TOKEN     # token Bearer cho healthcheck
 npx wrangler secret put UPSTREAM_PRIMARY     # URL Gateway DoH từ bước 3
 npx wrangler secret put GATEWAY_FAIL_OPEN_UPSTREAM   # URL DoH hồ sơ NextDNS
+npx wrangler secret put UPSTREAM_FALLBACK    # (khuyến nghị) URL DoH của Gateway location thứ hai
 ```
+
+`UPSTREAM_FALLBACK` phải là một Gateway location **khác** `UPSTREAM_PRIMARY`
+(`https://<slug>.cloudflare-gateway.com/dns-query`). Ở chế độ gateway, mọi giá trị
+không phải `*.cloudflare-gateway.com` đều bị bỏ qua. Thiếu nó thì chỉ cần Gateway
+chính chập chờn là truy vấn rơi ngay sang fail-open. Đặt bằng `secret put`, không
+đặt làm biến thường trên dashboard: mỗi lần `wrangler deploy` xoá các biến thường
+không có trong `wrangler.jsonc`.
 
 Đặt secret riêng cho Worker và Pages R2 nếu dùng cả hai, **trước khi chuyển phiên bản**.
 Dùng URL hồ sơ dạng `https://dns.nextdns.io/<ID>` hoặc `https://doh3.dns.nextdns.io/<ID>`
@@ -110,14 +118,9 @@ cấu hình đúng dạng, không xác nhận hồ sơ thuộc tài khoản nào
 Nếu thiếu/sai URL, mọi Gateway đều lỗi thì trả SERVFAIL, không chuyển DNS công cộng.
 Đặt `GATEWAY_FAIL_OPEN=false` để tắt đường dự phòng này.
 
-Hai biến không bí mật nhưng vẫn phải đặt tay, qua dashboard Worker → Settings → Variables:
-
-| Biến | Giá trị | Ý nghĩa |
-|---|---|---|
-| `GATEWAY_REQUIRED` | `true` | Bắt buộc đi qua Gateway. Đặt `false` thì vẫn chặn quảng cáo bằng rule R2, chỉ mất Security Categories |
-| `UPSTREAM_FALLBACK` | Một Gateway location thứ hai, hoặc để trống | Ở chế độ gateway, mọi fallback **không phải** `*.cloudflare-gateway.com` đều bị bỏ qua. Điền `dns.google` vào đây là vô nghĩa |
-
-Biến của Worker có hiệu lực ngay, không cần deploy lại.
+Biến không bí mật (`GATEWAY_REQUIRED`, `GATEWAY_FAIL_OPEN`, `GATEWAY_CIRCUIT_BREAKER`, ...)
+nằm trong khối `vars` của `wrangler.jsonc` và được ghi lại ở mỗi lần deploy. Sửa
+chúng trong file đó, không sửa trên dashboard.
 
 ## 8. Nạp rules lần đầu
 
@@ -159,6 +162,13 @@ Dấu hiệu nhận biết: `openssl s_client` trả về chứng chỉ của m�
 Đặt biến GitHub Actions `PAGES_HEALTHCHECK_ENDPOINT` thành URL gốc HTTPS của Pages.
 Giữ `HEALTHCHECK_ENDPOINT` trỏ tới Worker chính. Pages cần binding `RULES_BUCKET`
 tới cùng bucket R2 và dùng cùng Bearer token với bước kiểm tra Worker.
+
+Pages chạy đúng mã của Worker (`functions/[[path]].js` chỉ chuyển tiếp vào
+`src/index.ts`), nhưng **không** đọc `wrangler.jsonc`: đặt trong Pages → Settings →
+Environment variables cùng các biến như Worker, gồm `GATEWAY_REQUIRED`,
+`GATEWAY_FAIL_OPEN`, `GATEWAY_CIRCUIT_BREAKER`, `UPSTREAM_PRIMARY`,
+`UPSTREAM_FALLBACK` và `GATEWAY_FAIL_OPEN_UPSTREAM`. Biến Pages có hiệu lực từ lần
+deploy Pages kế tiếp.
 Chạy **Update Gateway Security Lists** với riêng `verify_pages_fallback=true`
 trước khi chuyển tải. Bước này kiểm tra runtime, hash binary, chặn quảng cáo và phân giải DNS.
 
