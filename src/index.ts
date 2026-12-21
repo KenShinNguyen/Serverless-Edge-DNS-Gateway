@@ -855,6 +855,13 @@ function retryableServfail(data: ArrayBuffer): boolean {
 
 let lastNextDnsFailure = null;
 
+// Lý do một lần thử Gateway thất bại, đủ để chẩn đoán qua Observability mà
+// không lộ URL location (có slug riêng) hay nội dung truy vấn.
+function failureReason(error) {
+  if (!(error instanceof Error)) return String(error).slice(0, 120);
+  return `${error.name}: ${error.message}`.replace(/https?:\/\/\S+/g, '<url>').slice(0, 120);
+}
+
 function recordGatewayFailure(location, error) {
   lastGatewayFailure = {
     location: maskUpstream(location),
@@ -935,41 +942,62 @@ async function forwardGeoBypass(query, deadline = undefined) {
 // Resolve DNS query with fallback and geo-bypass logic.
 async function resolveQuery(query, clientIP, domain = '', env = undefined, deadline = Date.now() + DNS_DEADLINE_MS) {
   if (gatewayRequired(env)) {
-    if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) return buildServfail(query);
+    if (!isGatewayLocation(env.UPSTREAM_PRIMARY)) {
+      return { data: buildServfail(query), upstream: 'Gateway-Unconfigured' };
+    }
     const failOpen = gatewayFailOpen(env);
     const gatewayDeadline = failOpen ? deadline - GATEWAY_FAIL_OPEN_RESERVE_MS : deadline;
-    const locations = [env.UPSTREAM_PRIMARY];
+    const locations = [{ url: env.UPSTREAM_PRIMARY, label: 'Gateway', role: 'primary' }];
     if (isGatewayLocation(env.UPSTREAM_FALLBACK) &&
         new URL(env.UPSTREAM_FALLBACK).origin !== new URL(env.UPSTREAM_PRIMARY).origin) {
-      locations.push(env.UPSTREAM_FALLBACK);
+      locations.push({ url: env.UPSTREAM_FALLBACK, label: 'Gateway-Fallback', role: 'fallback' });
     }
-    for (const location of locations) {
-      if (Date.now() >= gatewayDeadline) break;
+    // Vì sao từng location bị bỏ qua. Ghi vào log khi phải rời Gateway, để
+    // biết fail-open xảy ra do timeout, HTTP lỗi, SERVFAIL hay circuit đang mở.
+    const reasons = [];
+    for (const { url: location, label, role } of locations) {
+      if (Date.now() >= gatewayDeadline) {
+        reasons.push({ location: role, reason: 'deadline' });
+        break;
+      }
       const circuit = gatewayCircuit(env, location);
       const ticket = circuit?.acquire(UPSTREAM_TIMEOUT + 1000);
-      if (ticket === null) continue;
+      if (ticket === null) {
+        reasons.push({ location: role, reason: 'circuit_open' });
+        continue;
+      }
       let data: ArrayBuffer;
       try {
         data = await forwardQuery(query, location, true, gatewayDeadline);
       } catch (error) {
         circuit?.finish(ticket, !(error instanceof NonRetryableUpstreamError));
         recordGatewayFailure(location, error);
-        if (error instanceof NonRetryableUpstreamError) return buildServfail(query);
+        if (error instanceof NonRetryableUpstreamError) {
+          console.error(JSON.stringify({ event: 'gateway_rejected', location: role, reason: failureReason(error) }));
+          return { data: buildServfail(query), upstream: 'Gateway-Rejected' };
+        }
+        reasons.push({ location: role, reason: failureReason(error) });
         continue;
       }
       // Even a SERVFAIL may be specific to this domain. The endpoint replied.
       circuit?.finish(ticket, false);
-      if (!retryableServfail(data)) return data;
+      if (!retryableServfail(data)) return { data, upstream: label };
       recordGatewayFailure(location, new Error('DNS SERVFAIL'));
+      reasons.push({ location: role, reason: 'SERVFAIL' });
     }
     if (failOpen) {
       try {
         const data = await forwardQuery(query, env.GATEWAY_FAIL_OPEN_UPSTREAM, true, deadline);
         gatewayFailOpenCount++;
-        return data;
-      } catch { /* No further resolver after the configured profile. */ }
+        console.warn(JSON.stringify({ event: 'gateway_fail_open', reasons }));
+        return { data, upstream: 'NextDNS-FailOpen' };
+      } catch (error) {
+        /* No further resolver after the configured profile. */
+        reasons.push({ location: 'fail_open', reason: failureReason(error) });
+      }
     }
-    return buildServfail(query);
+    console.error(JSON.stringify({ event: 'gateway_unavailable', reasons }));
+    return { data: buildServfail(query), upstream: 'Gateway-Failed' };
   }
 
   const processed = injectECS(query, clientIP, domain);
@@ -978,23 +1006,25 @@ async function resolveQuery(query, clientIP, domain = '', env = undefined, deadl
   const primary = ecsEligible ? UPSTREAM_ECS : UPSTREAM_PRIMARY;
   const fallback = ecsEligible ? UPSTREAM_ECS_FALLBACK : UPSTREAM_FALLBACK;
   let result;
+  let upstream = ecsEligible ? 'ECS' : 'Primary';
   try {
     result = await forwardQuery(processed, primary, false, deadline);
   } catch {
     try {
       result = await forwardQuery(processed, fallback, false, deadline);
+      upstream = ecsEligible ? 'ECS-Fallback' : 'Fallback';
     } catch {
-      return buildServfail(query);
+      return { data: buildServfail(query), upstream: 'Upstream-Failed' };
     }
   }
 
   if (result && hasLoopbackInAnswer(result) && isGeoBypassAllowed(domain)) {
     const bypass = await forwardGeoBypass(query, deadline);
-    if (!hasLoopbackInAnswer(bypass.data)) return bypass.data;
-    return buildNxdomain(query);
+    if (!hasLoopbackInAnswer(bypass.data)) return bypass;
+    return { data: buildNxdomain(query), upstream: 'Geo-Blocked' };
   }
 
-  return result;
+  return { data: result, upstream };
 }
 
 // ==================== HANDLERS ====================
@@ -1124,10 +1154,13 @@ async function handleDNSQuery(request, context) {
         const targetDomain = redirectRules.get(domain);
         try {
           const rewritten = rewriteQname(query, targetDomain);
-          const upstreamData = await resolveQuery(rewritten, clientIP, targetDomain, context.env, deadline);
-          const redirected = buildRedirectResponse(query, upstreamData, targetDomain);
+          const upstreamResult = await resolveQuery(rewritten, clientIP, targetDomain, context.env, deadline);
+          const redirected = buildRedirectResponse(query, upstreamResult.data, targetDomain);
           return new Response(redirected, {
-            headers: dnsHeaders(cors, redirected, { 'X-Redirected': `${domain} -> ${targetDomain}` })
+            headers: dnsHeaders(cors, redirected, {
+              'X-Redirected': `${domain} -> ${targetDomain}`,
+              'X-Upstream': upstreamResult.upstream
+            })
           });
         } catch {
           // Redirect failed, fall through to normal resolution
@@ -1137,8 +1170,10 @@ async function handleDNSQuery(request, context) {
 
   // Forward to upstream
   try {
-    const data = await resolveQuery(query, clientIP, queryDomain, context.env, deadline);
-    return new Response(data, { headers: dnsHeaders(cors, data) });
+    // X-Upstream cho biết câu trả lời đến từ đâu (Gateway, Gateway-Fallback,
+    // NextDNS-FailOpen, ...). Thiếu nó thì fail-open trông y hệt Gateway.
+    const { data, upstream } = await resolveQuery(query, clientIP, queryDomain, context.env, deadline);
+    return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': upstream }) });
   } catch {
     return new Response('Upstream error', { status: 502, headers: cors });
   }

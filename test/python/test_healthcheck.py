@@ -234,5 +234,62 @@ class UrlTest(unittest.TestCase):
                 healthcheck.gateway_endpoint()
 
 
+class GatewayUpstreamTest(unittest.TestCase):
+    """Fail-open answers correctly, so only X-Upstream can reveal it."""
+    base = "https://worker.example"
+    version = "a" * 40
+    ready = {"ready": True, "runtime": "worker", "version": version, "rules_source": "r2",
+             "gateway_required": True}
+
+    @staticmethod
+    def worker(upstream):
+        extra = {"X-Upstream": upstream} if upstream else {}
+
+        def probe(url, domain, token):
+            if domain == "doubleclick.net":
+                return 3, [], headers("application/dns-message", **{"X-Blocked": "doubleclick.net"})
+            if domain == "blocked.example":
+                return 0, ["0.0.0.0"], headers("application/dns-message", **extra)
+            return 0, ["142.250.1.1"], headers("application/dns-message", **extra)
+        return probe
+
+    def test_deploy_rejects_fail_open_and_missing_header(self):
+        for upstream in ("NextDNS-FailOpen", "Gateway-Failed", None):
+            with self.subTest(upstream=upstream), mock.patch.dict(os.environ, GITHUB_SHA=self.version), \
+                 mock.patch.object(healthcheck, "worker_health", return_value=self.ready), \
+                 mock.patch.object(healthcheck, "probe", side_effect=self.worker(upstream)), \
+                 mock.patch("builtins.print"):
+                with self.assertRaisesRegex(ValueError, "failing open"):
+                    healthcheck.deployed_worker(self.base, "t")
+
+    def test_deploy_accepts_either_gateway_location(self):
+        for upstream in ("Gateway", "Gateway-Fallback"):
+            with self.subTest(upstream=upstream), mock.patch.dict(os.environ, GITHUB_SHA=self.version), \
+                 mock.patch.object(healthcheck, "worker_health", return_value=self.ready), \
+                 mock.patch.object(healthcheck, "probe", side_effect=self.worker(upstream)), \
+                 mock.patch("builtins.print"):
+                healthcheck.deployed_worker(self.base, "t")
+
+    def test_without_gateway_mode_the_header_is_not_required(self):
+        with mock.patch.dict(os.environ, GITHUB_SHA=self.version), \
+             mock.patch.object(healthcheck, "worker_health", return_value={**self.ready, "gateway_required": False}), \
+             mock.patch.object(healthcheck, "probe", side_effect=self.worker(None)), \
+             mock.patch("builtins.print"):
+            healthcheck.deployed_worker(self.base, "t")
+
+    def test_worker_canary_blocked_by_fail_open_profile_does_not_pass(self):
+        with mock.patch.dict(os.environ, GATEWAY_CANARY_DOMAIN="blocked.example"), \
+             mock.patch.object(healthcheck, "probe", side_effect=self.worker("NextDNS-FailOpen")):
+            with self.assertRaisesRegex(ValueError, "failing open"):
+                healthcheck.gateway_canary(self.base + "/dns-query", "t", "Worker")
+
+    def test_direct_gateway_canary_needs_no_header(self):
+        with mock.patch.dict(os.environ, GATEWAY_CANARY_DOMAIN="blocked.example"), \
+             mock.patch.object(healthcheck, "probe", side_effect=self.worker(None)):
+            healthcheck.gateway_canary("https://abc.cloudflare-gateway.com/dns-query", "", "Gateway direct")
+            with self.assertRaisesRegex(ValueError, "failing open"):
+                healthcheck.gateway_canary(self.base + "/dns-query", "t", "Worker")
+
+
 if __name__ == "__main__":
     unittest.main()

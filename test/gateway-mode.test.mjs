@@ -405,3 +405,59 @@ test('policy, malformed replies and domain SERVFAIL never open a location', asyn
     }
   }
 });
+
+test('X-Upstream names the resolver that answered, and fail-open is logged with its reasons', async t => {
+  const worker = await loadWorker();
+  const env = { ...GATEWAY_ENV, RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] }) };
+  let down = new Set();
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (down.has(url)) throw new Error(`connect ${url} failed`);
+    return new Response(response());
+  });
+  const logs = [];
+  t.mock.method(console, 'warn', line => logs.push(['warn', JSON.parse(line)]));
+  t.mock.method(console, 'error', line => logs.push(['error', JSON.parse(line)]));
+  const upstream = async () =>
+    (await call(worker, '/dns-query', env, { method: 'POST', body: query() })).headers.get('x-upstream');
+
+  assert.equal(await upstream(), 'Gateway');
+  down = new Set([PRIMARY]);
+  assert.equal(await upstream(), 'Gateway-Fallback');
+  assert.deepEqual(logs, []);
+
+  down = new Set([PRIMARY, FALLBACK]);
+  assert.equal(await upstream(), 'NextDNS-FailOpen');
+  assert.equal(logs.length, 1);
+  const [level, entry] = logs[0];
+  assert.equal(level, 'warn');
+  assert.equal(entry.event, 'gateway_fail_open');
+  assert.deepEqual(entry.reasons.map(r => r.location), ['primary', 'fallback']);
+  // Lý do lỗi không được mang URL location (có slug riêng của tài khoản).
+  assert.doesNotMatch(JSON.stringify(entry), /cloudflare-gateway\.com/);
+
+  logs.length = 0;
+  down = new Set([PRIMARY, FALLBACK, PROFILE]);
+  assert.equal(await upstream(), 'Gateway-Failed');
+  assert.equal(logs[0][0], 'error');
+  assert.equal(logs[0][1].event, 'gateway_unavailable');
+  assert.deepEqual(logs[0][1].reasons.map(r => r.location), ['primary', 'fallback', 'fail_open']);
+});
+
+test('an open circuit is reported as the fail-open reason', async t => {
+  const worker = await loadWorker();
+  const env = {
+    ...GATEWAY_ENV, UPSTREAM_FALLBACK: undefined, GATEWAY_CIRCUIT_BREAKER: 'true',
+    RULES_BUCKET: await makeRulesBucket({ block: ['ads.example'] })
+  };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === PRIMARY) throw new Error('timeout');
+    return new Response(response());
+  });
+  const logs = [];
+  t.mock.method(console, 'warn', line => logs.push(JSON.parse(line)));
+  for (let i = 0; i < 4; i++) {
+    const res = await call(worker, '/dns-query', env, { method: 'POST', body: query() });
+    assert.equal(res.headers.get('x-upstream'), 'NextDNS-FailOpen');
+  }
+  assert.deepEqual(logs.at(-1).reasons, [{ location: 'primary', reason: 'circuit_open' }]);
+});
