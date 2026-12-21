@@ -55,7 +55,7 @@ test('an unlisted domain keeps the normal upstream', async () => {
     UPSTREAM_NEXTDNS: NEXTDNS, GATEWAY_REQUIRED: 'true', UPSTREAM_PRIMARY: GATEWAY
   });
 
-  assert.equal(res.headers.get('x-upstream'), null);
+  assert.equal(res.headers.get('x-upstream'), 'Gateway');
   assert.deepEqual(calls.map(c => c.url), [GATEWAY]);
 });
 

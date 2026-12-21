@@ -51,7 +51,22 @@ def worker_health(base, token):
         raise ValueError("Worker /health did not return JSON; check the production URL and deployment") from None
 
 
-def allowed(url, token, route="Worker"):
+# Giá trị X-Upstream khi Worker thật sự trả lời bằng Gateway. Thiếu header, hoặc
+# NextDNS-FailOpen, nghĩa là Gateway không trả lời được Worker: câu trả lời vẫn
+# đúng nên mọi phép kiểm tra khác vẫn qua, và sự cố bị che mất.
+GATEWAY_UPSTREAMS = {"Gateway", "Gateway-Fallback"}
+
+
+def require_gateway_upstream(headers, route, probe_name):
+    upstream = headers.get("X-Upstream")
+    if upstream not in GATEWAY_UPSTREAMS:
+        raise ValueError(
+            f"{route} {probe_name}: answered by X-Upstream={upstream or 'missing'}, "
+            "expected Gateway; the Worker is failing open"
+        )
+
+
+def allowed(url, token, route="Worker", *, gateway_required=False):
     rcode, ips, headers = probe(url, "google.com", token)
     if rcode == 2:
         # SERVFAIL usually means the upstream could not answer yet; retry instead of failing fast.
@@ -61,6 +76,8 @@ def allowed(url, token, route="Worker"):
             f"{route} control google.com: DNS RCODE={rcode}, A records={len(ips)}, "
             f"edge_blocked={bool(headers.get('X-Blocked'))}"
         )
+    if gateway_required:
+        require_gateway_upstream(headers, route, "control google.com")
 
 
 def edge(base, token, *, status=None):
@@ -103,7 +120,7 @@ def edge(base, token, *, status=None):
         raise DeploymentConfigurationError("Invalid or stale local manifest. Run npm run compile-rules")
     if status.get("blocklist_sha256") != expected:
         raise ValueError(f"Edge binary SHA-256 mismatch, expected {expected[:12]}…")
-    edge_probes(base, token)
+    edge_probes(base, token, gateway_required=status.get("gateway_required") is True)
 
 
 def deployed_worker(base, token):
@@ -116,15 +133,15 @@ def deployed_worker(base, token):
         raise ValueError(f"Waiting for Worker version {expected[:12]}")
     if status.get("ready") is not True or status.get("rules_source") != "r2":
         raise ValueError("Deployed Worker is not ready with R2 rules")
-    edge_probes(base, token)
+    edge_probes(base, token, gateway_required=status.get("gateway_required") is True)
     print(f"Verified Worker version {expected[:12]} with R2 rules")
 
 
-def edge_probes(base, token):
+def edge_probes(base, token, *, gateway_required=False):
     rcode, _, headers = probe(base + "/dns-query", "doubleclick.net", token)
     if rcode != 3 or headers.get("X-Blocked") != "doubleclick.net":
         raise ValueError("Edge canary was not blocked")
-    allowed(base + "/dns-query", token)
+    allowed(base + "/dns-query", token, gateway_required=gateway_required)
 
 
 def pages_fallback(base, token):
@@ -185,10 +202,16 @@ def gateway(base, token, *, required=True, expect_r2=False):
 
 def gateway_canary(url, token, route="Worker"):
     domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
-    allowed(url, token, route)
+    # Gateway gọi thẳng không có X-Upstream; qua Worker thì phải có. Hồ sơ
+    # NextDNS fail-open cũng có thể chặn canary bằng 0.0.0.0, nên chỉ riêng câu
+    # trả lời không chứng minh được Gateway đã trả lời.
+    via_worker = route == "Worker"
+    allowed(url, token, route, gateway_required=via_worker)
     rcode, ips, headers = probe(url, domain, token)
     if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
         raise ValueError("Gateway canary did not return the policy block response")
+    if via_worker:
+        require_gateway_upstream(headers, route, "canary")
 
 
 
