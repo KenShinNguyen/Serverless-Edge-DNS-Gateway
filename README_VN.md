@@ -82,7 +82,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 Thiết bị ──DoH──▶ Worker (lớp 1: quảng cáo/tracking, ECS, NextDNS)
                     │
                     ▼
-          Cloudflare Gateway (lớp 2: HaGeZi TIF mini + Phishing Army qua CGPS
+          Cloudflare Gateway (lớp 2: HaGeZi TIF mini, Phishing Army, ShadowWhisperer Malware, Stalkerware Indicators qua CGPS
                     │          + Security Categories của Zero Trust)
                     ▼
                Internet DNS

@@ -1,3 +1,7 @@
 https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/rpz/tif.mini.txt
 # Phishing Army (AdGuard HostlistsRegistry)
 https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/main/assets/filter_18.txt
+# ShadowWhisperer's Malware List (AdGuard HostlistsRegistry)
+https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/main/assets/filter_42.txt
+# Stalkerware Indicators List (AdGuard HostlistsRegistry)
+https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/main/assets/filter_31.txt
