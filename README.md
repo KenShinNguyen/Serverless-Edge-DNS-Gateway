@@ -82,7 +82,7 @@ Rule flow: `Update DNS Blocklists` (every 6 h) → commit → dispatch `Compile 
 Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
                   │
                   ▼
-        Cloudflare Gateway (layer 2: HaGeZi TIF mini + Phishing Army via CGPS
+        Cloudflare Gateway (layer 2: HaGeZi TIF mini, Phishing Army, ShadowWhisperer Malware, Stalkerware Indicators via CGPS
                   │          + Zero Trust Security Categories)
                   ▼
              Internet DNS
