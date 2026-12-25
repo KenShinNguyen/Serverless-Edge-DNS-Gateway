@@ -15,7 +15,7 @@ A DNS-over-HTTPS (DoH) resolver on **Cloudflare Workers** (Free plan). It blocks
 *   **Per-domain NextDNS routing**: send YouTube/Reddit (or your own list) to a NextDNS profile.
 *   **Geo-bypass, private-TLD blocking, CNAME redirects, early query-type filtering** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Apple `.mobileconfig`** (iOS, macOS 26) and a static landing page.
-*   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies.
+*   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies. A new isolate reads only a small index and the rule shard its query needs (about 130 KB), not the whole 9.8 MB file. If that shard cannot be read within the same 1 second, the fallback list covers the query.
 *   **TTL-based caching**: `Cache-Control` follows the smallest record TTL (RFC 8484 §5.1, SOA MINIMUM included for negative answers, capped at 1 hour) so clients reuse answers.
 
 ---
@@ -117,7 +117,8 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 - `rules_status` is `uninitialized`, `ready`, `stale` or `degraded`. A failed refresh leaves the verified snapshot active with status `stale`. The Worker can still report `ready: true`.
 - `snapshot_age_seconds` measures time since the snapshot's `generatedAt`. `snapshot_overdue` becomes true at 24 hours. Both are null when age is unknown. Each run of `healthcheck.py` that checks Worker health warns in GitHub Actions if the snapshot is overdue or stale.
 - `last_reload_success` records the latest successful load or revalidation in UTC, even when the hash stays the same. `last_reload_error` is a safe error code that clears on recovery. Background refresh results may appear on the next request.
-- `rules_cache` counts binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. DNS queries served from memory do not increment these counters.
+- `rules_count` is the number of rules in the active snapshot. `rules_shards_loaded` is how many of its 64 shards this isolate holds, or `null` when it loaded the whole binary (snapshots published before v2.2).
+- `rules_cache` counts rule index, shard and binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. DNS queries served from memory do not increment these counters.
 - `gateway_circuits.primary` and `.fallback` show per-isolate state, failures, skipped attempts and retry delay in milliseconds. A disabled or unconfigured location reports `null`. A `closed` circuit accepts requests. An `open` circuit skips the location. In `half_open`, the next request probes it while other requests follow the configured fallback order. A failed probe restarts the cooldown. Without a usable Gateway or authorized fail-open profile, the Worker returns SERVFAIL immediately.
 - `gateway_fail_open_count` counts responses received from the fallback resolver after Gateway failure. This counter and the refresh history are local to the responding Worker isolate and reset on cold start.
 
@@ -131,7 +132,7 @@ npm run typecheck
 npm test               # node --test, no Cloudflare needed
 npm run test:integration  # compile rules, bundle and test the Worker with local R2 and a mock Gateway
 npm run compile-rules  # compile rules/*.txt into dist/rules/*.bin
-npm run benchmark-rules  # local Node CPU and elapsed p50/p95/p99 for 100 loads per cache path, excluding storage and network I/O. These timings do not measure the Workers CPU quota.
+npm run benchmark-rules  # Linux: workerd CPU for loading rules into a new isolate, whole binary against shards (run compile-rules first). Compare the rows; they are not billed Workers CPU.
 npm run deploy:dry     # wrangler deploy --dry-run
 ```
 

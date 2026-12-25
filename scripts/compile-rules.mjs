@@ -11,6 +11,7 @@ import {
   OFFSET_MASK,
   validateEdnsV1Buffer,
 } from "../src/rules-binary-format.ts";
+import { buildShardFile, verifyShardFile } from "./shard-file.mjs";
 
 const ROOT = resolve(process.cwd());
 const OUT_DIR = resolve(process.env.RULES_OUT_DIR || "dist/rules");
@@ -143,6 +144,12 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(resolve(OUT_DIR, fileName), validated.bytes);
 
+  const shards = buildShardFile(effective, buildBinary);
+  const shardIndexSha256 = shards.indexSha256;
+  verifyShardFile(shards.bytes, { indexSha256: shardIndexSha256, rules: rules.length });
+  const shardObject = `shards-${sha256}.bin`;
+  await writeFile(resolve(OUT_DIR, shardObject), shards.bytes);
+
   const stats = {
     format: "EDNS-v1",
     sha256,
@@ -152,6 +159,8 @@ async function main() {
     blockRules: [...effective.values()].filter((v) => v === "BLOCK").length,
     poolBytes,
     binaryBytes: validated.bytes.byteLength,
+    shardIndexSha256,
+    shardBytes: shards.bytes.length,
     sources: {
       blocklist: BLOCK_FILE.replace(ROOT + "/", ""),
       allowlist: ALLOW_FILE.replace(ROOT + "/", ""),
@@ -168,6 +177,8 @@ async function main() {
     sourceSha256,
     key: `compiled/${fileName}`,
     object: fileName,
+    shardIndexSha256,
+    shardObject,
     stats: `stats-${sha256}.json`,
     rules: rules.length,
     generatedAt: stats.generatedAt,

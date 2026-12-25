@@ -1,12 +1,18 @@
 import {
   ALLOW_FLAG,
   OFFSET_MASK,
+  SHARD_INDEX_BYTES,
+  parseShardIndex,
+  shardOf,
   validateEdnsV1Buffer,
+  type ShardIndex,
 } from "./rules-binary-format.ts";
 
 const DOT_BYTE = 0x2e;
 
-export type RuleDecision = "ALLOW" | "BLOCK" | "PASS";
+// UNAVAILABLE: a snapshot is active, but the part of it that covers this name
+// could not be read in time.
+export type RuleDecision = "ALLOW" | "BLOCK" | "PASS" | "UNAVAILABLE";
 
 export class ZeroCopyRuleTable {
   private readonly count: number;
@@ -93,6 +99,9 @@ export interface RuleManifest {
   // một manifest cũ chỉ khiến healthcheck không so được, không được phép làm
   // Worker ngừng phục vụ DNS.
   sourceSha256?: string;
+  // SHA-256 of the index of compiled/shards-<sha256>.bin. Absent on snapshots
+  // published before sharding; those load the whole binary at `key`.
+  shardIndexSha256?: string | null;
   key: string;
   rules: number;
   generatedAt: string;
@@ -104,7 +113,19 @@ interface SnapshotState {
   version: string;
   sha256: string;
   sourceSha256: string | null;
-  table: ZeroCopyRuleTable;
+  ruleCount: number;
+  rules: ZeroCopyRuleTable | ShardedRules;
+  // Snapshot this one replaced. It answers for a shard that has not been read
+  // from the new snapshot yet, so a rule update costs no query any latency.
+  previous: SnapshotState | null;
+}
+
+interface ShardedRules {
+  key: string;
+  indexSha256: string;
+  index: ShardIndex;
+  tables: Map<number, ZeroCopyRuleTable>;
+  retryAt: Map<number, number>;
 }
 
 const REVALIDATE_MS = 5 * 60 * 1000;
@@ -126,12 +147,13 @@ export interface RuleSnapshotHealth {
   ruleCount: number;
   source: "r2" | "embedded-fallback";
   active: boolean;
+  shardsLoaded: number | null;
   error: string | null;
 }
 
 export class RuleSnapshotManager {
   private active: SnapshotState | null = null;
-  // Count binary cache lookups only. A manifest refresh may need no lookup.
+  // Count rule cache lookups only. A manifest refresh may need no lookup.
   private readonly cacheStats = { hits: 0, misses: 0, read_errors: 0, write_errors: 0 };
 
   public getCacheStats() {
@@ -158,14 +180,14 @@ export class RuleSnapshotManager {
   ): Promise<RuleDecision> {
     if (!bucket) {
       if (!this.active) this.lastError = "R2 bucket binding unavailable";
-      return this.active ? this.active.table.evaluate(qname) : "PASS";
+      return this.lookup(qname, bucket, ctx, 0);
     }
 
     const now = Date.now();
+    const deadline = now + COLD_WAIT_MS;
     if (!this.active) {
       if (now >= this.nextCheckAt) {
         if (!this.hasLiveInFlight(now)) this.triggerReload(bucket, ctx);
-        const deadline = now + COLD_WAIT_MS;
         if (this.inFlightOwner === ctx && this.inFlight) {
           await this.waitForOwnLoad(this.inFlight, ctx, deadline);
         } else {
@@ -176,7 +198,54 @@ export class RuleSnapshotManager {
       ctx.waitUntil(this.triggerReload(bucket, ctx));
     }
 
-    return this.active ? this.active.table.evaluate(qname) : "PASS";
+    return this.lookup(qname, bucket, ctx, deadline);
+  }
+
+  private async lookup(
+    qname: string,
+    bucket: R2Bucket | undefined,
+    ctx: ExecutionContext,
+    deadline: number
+  ): Promise<RuleDecision> {
+    const state = this.active;
+    if (!state || !qname) return "PASS";
+    if (state.rules instanceof ZeroCopyRuleTable) return state.rules.evaluate(qname);
+
+    const shard = shardOf(qname);
+    const loaded = state.rules.tables.get(shard);
+    if (loaded) return loaded.evaluate(qname);
+
+    const older = state.previous?.rules;
+    const stale = older instanceof ZeroCopyRuleTable ? older : older?.tables.get(shard);
+    if (bucket && Date.now() >= (state.rules.retryAt.get(shard) ?? 0)) {
+      // Each request reads for itself: a request must not await a promise that
+      // another request created, and one shard is cheap to read twice.
+      const load = this.loadShard(state, state.rules, shard, bucket, ctx);
+      if (stale) ctx.waitUntil(load);
+      else await this.waitForOwnLoad(load, ctx, deadline);
+    }
+    return (state.rules.tables.get(shard) ?? stale)?.evaluate(qname) ?? "UNAVAILABLE";
+  }
+
+  // Never rejects.
+  private async loadShard(
+    state: SnapshotState,
+    rules: ShardedRules,
+    shard: number,
+    bucket: R2Bucket,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    const { offset, length, sha256 } = rules.index.shards[shard];
+    try {
+      const table = await this.loadVerified(
+        bucket, rules.key, `shard-${sha256}`, sha256, { offset, length }, ctx,
+        (buffer) => new ZeroCopyRuleTable(buffer)
+      );
+      rules.tables.set(shard, table);
+    } catch (error) {
+      rules.retryAt.set(shard, Date.now() + ERROR_COOLDOWN_MS);
+      if (this.active === state) this.lastError = errorMessage(error);
+    }
   }
 
   public getLoadedVersion(): string | null {
@@ -184,7 +253,7 @@ export class RuleSnapshotManager {
   }
 
   public getLoadedRuleCount(): number | null {
-    return this.active ? this.active.table.ruleCount : null;
+    return this.active ? this.active.ruleCount : null;
   }
 
   public getHealth(): RuleSnapshotHealth {
@@ -195,9 +264,12 @@ export class RuleSnapshotManager {
       status: active ? (this.lastError ? "stale" : "ready") : (this.lastError ? "degraded" : "uninitialized"),
       sha256: this.active?.sha256 ?? null,
       sourceSha256: this.active?.sourceSha256 ?? null,
-      ruleCount: this.active?.table.ruleCount ?? 0,
+      ruleCount: this.active?.ruleCount ?? 0,
       source: active ? "r2" : "embedded-fallback",
       active,
+      shardsLoaded: this.active && !(this.active.rules instanceof ZeroCopyRuleTable)
+        ? this.active.rules.tables.size
+        : null,
       error: this.lastError
     };
   }
@@ -209,12 +281,12 @@ export class RuleSnapshotManager {
   // Chỉ request sở hữu lần nạp mới được giữ nó chạy tiếp sau khi trả lời.
   private async waitForOwnLoad(load: Promise<void>, ctx: ExecutionContext, deadline: number): Promise<void> {
     let timer: ReturnType<typeof setTimeout>;
-    const timeout = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), Math.max(0, deadline - Date.now()));
     });
     try {
-      await Promise.race([load, timeout]);
-      if (this.inFlight === load) ctx.waitUntil(load);
+      const timedOut = await Promise.race([load.then(() => false), timeout]);
+      if (timedOut) ctx.waitUntil(load);
     } finally {
       clearTimeout(timer);
     }
@@ -264,7 +336,8 @@ export class RuleSnapshotManager {
         !SHA256_HEX_RE.test(manifest.sha256) ||
         manifest.key !== `compiled/rules-${manifest.sha256}.bin` ||
         !Number.isSafeInteger(manifest.rules) ||
-        (manifest.rules ?? -1) < 0
+        (manifest.rules ?? -1) < 0 ||
+        (manifest.shardIndexSha256 != null && !SHA256_HEX_RE.test(manifest.shardIndexSha256))
       ) {
         throw new Error("Invalid latest.json schema");
       }
@@ -272,10 +345,13 @@ export class RuleSnapshotManager {
       // Revalidating the manifest does not reset the age of the rules.
       const generated = typeof manifest.generatedAt === "string" ? Date.parse(manifest.generatedAt) : NaN;
       const generatedAtMs = Number.isFinite(generated) ? generated : null;
-      if (this.active && this.active.sha256 === manifest.sha256) {
-        if (this.active.table.ruleCount !== manifest.rules) {
+      const indexSha256 = manifest.shardIndexSha256 ?? null;
+      if (this.active && this.active.sha256 === manifest.sha256 &&
+          (this.active.rules instanceof ZeroCopyRuleTable || !indexSha256 ||
+            this.active.rules.indexSha256 === indexSha256)) {
+        if (this.active.ruleCount !== manifest.rules) {
           throw new Error(
-            `Rule count mismatch: manifest=${manifest.rules}, active=${this.active.table.ruleCount}`
+            `Rule count mismatch: manifest=${manifest.rules}, active=${this.active.ruleCount}`
           );
         }
         // Binary không đổi nhưng manifest có thể đã được publish lại với
@@ -293,7 +369,12 @@ export class RuleSnapshotManager {
         return;
       }
 
-      const nextTable = await this.loadTable(bucket, manifest.key, manifest.sha256, manifest.rules, ctx);
+      const nextRules = indexSha256
+        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, manifest.rules, ctx)
+        : await this.loadVerified(
+          bucket, manifest.key, `rules-${manifest.sha256}`, manifest.sha256, undefined, ctx,
+          (buffer) => buildTable(buffer, manifest.rules)
+        );
       if (generation !== this.loadGeneration) return;
       this.active = {
         version: manifest.version,
@@ -301,13 +382,16 @@ export class RuleSnapshotManager {
         sourceSha256: validSourceSha(manifest.sourceSha256),
         generatedAtMs,
         checkedAtMs: Date.now(),
-        table: nextTable,
+        ruleCount: manifest.rules,
+        rules: nextRules,
+        // One generation is enough; a longer chain would only hold memory.
+        previous: this.active && { ...this.active, previous: null },
       };
       this.lastError = null;
       this.nextCheckAt = Date.now() + REVALIDATE_MS;
     } catch (error) {
       if (generation !== this.loadGeneration) return;
-      this.lastError = error instanceof Error ? error.message.slice(0, 160) : "R2 snapshot load failed";
+      this.lastError = errorMessage(error);
       this.nextCheckAt = Date.now() + ERROR_COOLDOWN_MS;
     }
   }
@@ -323,14 +407,19 @@ export class RuleSnapshotManager {
   //     colo. Bản trong Cache API chỉ được ghi SAU khi đã khớp digest, và khoá
   //     cache chứa chính SHA đó, nên một cache hit không cần băm lại; nó vẫn
   //     phải qua kiểm tra cấu trúc và số rule.
-  private async loadTable(
+  //   - Snapshot có shard index thì chỉ nạp index (~2,6 KB) và shard (~130 KB)
+  //     chứa tên đang hỏi. Mỗi isolate mới đọc cả 9,8 MB, kể cả từ Cache API,
+  //     là lúc hơn 5% request trên production vượt 10 ms CPU.
+  private async loadVerified<T>(
     bucket: R2Bucket,
     key: string,
+    cacheName: string,
     sha256: string,
-    expectedRules: number,
-    ctx: ExecutionContext
-  ): Promise<ZeroCopyRuleTable> {
-    const cacheKey = new Request(`https://r2-rules.internal/compiled/rules-${sha256}.bin`);
+    range: { offset: number; length: number } | undefined,
+    ctx: ExecutionContext,
+    parse: (buffer: ArrayBuffer) => T
+  ): Promise<T> {
+    const cacheKey = new Request(`https://r2-rules.internal/compiled/${cacheName}.bin`);
     const cacheStorage =
       typeof caches !== "undefined"
         ? (caches as CacheStorage & { default?: Cache })
@@ -347,9 +436,9 @@ export class RuleSnapshotManager {
       }
       if (cached) {
         try {
-          const table = buildTable(await cached.arrayBuffer(), expectedRules);
+          const parsed = parse(await cached.arrayBuffer());
           this.cacheStats.hits++;
-          return table;
+          return parsed;
         } catch {
           this.cacheStats.read_errors++;
           try { await edgeCache.delete(cacheKey); } catch { /* best-effort cache repair */ }
@@ -357,12 +446,12 @@ export class RuleSnapshotManager {
       }
     }
 
-    const object = await bucket.get(key);
+    const object = range ? await bucket.get(key, { range }) : await bucket.get(key);
     if (!object) throw new Error(`Missing R2 rule binary: ${key}`);
     const buffer = await object.arrayBuffer();
-    // Digest, format and count are verified BEFORE cache.put.
+    // Digest and format are verified BEFORE cache.put.
     if ((await sha256Hex(buffer)) !== sha256) throw new Error("Rule binary SHA-256 mismatch");
-    const table = buildTable(buffer, expectedRules);
+    const parsed = parse(buffer);
 
     if (edgeCache) {
       try {
@@ -383,8 +472,30 @@ export class RuleSnapshotManager {
       }
     }
 
-    return table;
+    return parsed;
   }
+
+  private async loadShardIndex(
+    bucket: R2Bucket,
+    sha256: string,
+    indexSha256: string,
+    expectedRules: number,
+    ctx: ExecutionContext
+  ): Promise<ShardedRules> {
+    const key = `compiled/shards-${sha256}.bin`;
+    const index = await this.loadVerified(
+      bucket, key, `shard-index-${indexSha256}`, indexSha256,
+      { offset: 0, length: SHARD_INDEX_BYTES }, ctx, parseShardIndex
+    );
+    if (index.rules !== expectedRules) {
+      throw new Error(`Rule count mismatch: manifest=${expectedRules}, shards=${index.rules}`);
+    }
+    return { key, indexSha256, index, tables: new Map(), retryAt: new Map() };
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message.slice(0, 160) : "R2 snapshot load failed";
 }
 
 function validSourceSha(value: unknown): string | null {
