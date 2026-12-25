@@ -46,16 +46,24 @@ The `RULES_BUCKET` binding changes the AD-block path from the legacy text lists 
 
 The Worker never compiles the large text lists. It loads the immutable binary only after validating the manifest key, SHA-256 digest and binary format, then atomically swaps the active in-memory snapshot. A failed refresh keeps the previous valid snapshot.
 
+### Sharded rules (v2.2)
+
+Loading the 9.8 MB binary into each new isolate cost more than the 10 ms CPU that Workers Free allows, even when it came from the Cache API. The compiler now also writes `shards-{sha}.bin`: a 2.6 KB index followed by 64 EDNS-v1 tables. A rule goes to the table chosen by a hash of its last two labels, so every rule that can match a name is in the same table. A new isolate reads the index and one table with R2 range reads and caches each part separately.
+
+- `latest.json` gains `shardIndexSha256`. It covers the index, and the index holds the SHA-256 of every table.
+- `rules-{sha}.bin` is still published. Entries without `shardIndexSha256`, and Workers older than v2.2, load it as before, so rolling back either the Worker or the rules keeps working.
+- After a rule update, an isolate answers from the previous table until the new one is read in the background.
+
 ### Phase 3 publish safety
 
 The publisher uses the R2 S3-compatible API with bucket-scoped Object Read & Write credentials. The release order is:
 
-1. Upload `rules-{sha}.bin` and `stats-{sha}.json`.
-2. HEAD both objects and verify exact byte lengths.
+1. Upload `rules-{sha}.bin`, `shards-{sha}.bin` and `stats-{sha}.json`.
+2. HEAD the objects and verify exact byte lengths.
 3. Write `compiled/latest.json` last.
 4. Read the pointer back and verify the published SHA/key.
 5. Retain exactly five unique SHA entries from the explicit history ring.
-6. Delete only unpinned `rules-{sha}.bin` and `stats-{sha}.json` objects.
+6. Delete only unpinned `rules-{sha}.bin`, `shards-{sha}.bin` and `stats-{sha}.json` objects.
 
 Retention is deliberately **not** based on `LastModified`, because a revert can reuse an old content SHA. The SHA pinned in `latest.json.history` is the source of truth for rollback retention. R2 Lifecycle is not used for these compiled artifacts.
 

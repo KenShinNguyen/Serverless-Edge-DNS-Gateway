@@ -12,6 +12,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
 import { assertManifestInvariants, projectManifestFromHistory, rollbackSnapshot, unrevokeSha } from "./r2-state.mjs";
+import { shardKey, verifyShardFile } from "./shard-file.mjs";
 
 const DEFAULT_BUCKET = "dns-compiled-rules";
 const LATEST_KEY = "compiled/latest.json";
@@ -57,6 +58,8 @@ function normalizeHistoryEntry(entry, label = "history entry") {
     // Giữ lại khi hợp lệ, null khi không: các bản ghi history công bố trước
     // khi trường này tồn tại vẫn phải đi qua rollback được.
     sourceSha256: SHA_RE.test(entry.sourceSha256 ?? "") ? entry.sourceSha256 : null,
+    // null: snapshot công bố trước khi có file chia mảnh, Worker nạp cả binary.
+    shardIndexSha256: SHA_RE.test(entry.shardIndexSha256 ?? "") ? entry.shardIndexSha256 : null,
     version: String(entry.version ?? "unknown"),
     generatedAt: entry.generatedAt ?? null,
     key: `compiled/rules-${entry.sha256}.bin`,
@@ -166,6 +169,7 @@ export async function verifyAndHealHistory(s3, bucket, entries) {
     const results = await Promise.allSettled([
       headObject(s3, bucket, entry.key),
       headObject(s3, bucket, entry.stats),
+      ...(entry.shardIndexSha256 ? [headObject(s3, bucket, shardKey(entry.sha256))] : []),
     ]);
 
     const fatalErrors = [];
@@ -232,6 +236,16 @@ export async function verifyNewlyPublishedPair(
   }
 }
 
+// The manifest must not point at a shard file that is missing or cut short.
+export async function putShardFile(s3, bucket, sha, bytes) {
+  const key = shardKey(sha);
+  await putObject(s3, bucket, key, bytes, "application/octet-stream");
+  const { ContentLength } = await headObject(s3, bucket, key);
+  if (ContentLength !== bytes.byteLength) {
+    throw new Error(`Shard ContentLength mismatch: expected ${bytes.byteLength}, got ${ContentLength}`);
+  }
+}
+
 async function putObject(s3, bucket, key, body, contentType) {
   const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const md5 = createHash("md5").update(buffer).digest("base64");
@@ -279,12 +293,17 @@ function shaFromStatsKey(key) {
   return match?.[1] ?? null;
 }
 
+function shaFromShardKey(key) {
+  const match = /^compiled\/shards-([0-9a-f]{64})\.bin$/.exec(key);
+  return match?.[1] ?? null;
+}
+
 async function pruneUnpinned(s3, bucket, pinnedSet) {
   const keys = await listCompiledObjects(s3, bucket);
   const deletions = [];
 
   for (const key of keys) {
-    const sha = shaFromRuleKey(key) ?? shaFromStatsKey(key);
+    const sha = shaFromRuleKey(key) ?? shaFromStatsKey(key) ?? shaFromShardKey(key);
     if (sha && !pinnedSet.has(sha)) deletions.push({ Key: key });
   }
 
@@ -363,9 +382,14 @@ async function main() {
     throw new Error(`Invalid or missing sourceSha256 in local latest.json: ${sourceSha256}`);
   }
 
+  const shardIndexSha256 = localLatest.shardIndexSha256;
+  const shardBytes = await readFile(resolve(outDir, `shards-${actualSha}.bin`));
+  verifyShardFile(shardBytes, { indexSha256: shardIndexSha256, rules: validated.count });
+
   const newEntry = {
     sha256: actualSha,
     sourceSha256,
+    shardIndexSha256,
     version,
     generatedAt,
     key: binaryKey,
@@ -381,6 +405,7 @@ async function main() {
       binaryKey,
       statsKey,
       binaryBytes: validated.bytes.byteLength,
+      shardBytes: shardBytes.byteLength,
       sha256: actualSha,
       retentionLimit,
       plannedRetention: buildRetainedVersions(null, newEntry, retentionLimit),
@@ -415,14 +440,16 @@ async function main() {
     // tình cờ đổi nội dung — tức là healthcheck đỏ trong khoảng thời gian
     // không xác định, vì một lý do không liên quan gì tới sức khoẻ hệ thống.
     // Binary đã được headObject xác nhận tồn tại, nên chỉ ghi lại latest.json.
-    if ((current.sourceSha256 ?? null) !== sourceSha256) {
+    const newShards = (current.shardIndexSha256 ?? null) !== shardIndexSha256;
+    if (newShards || (current.sourceSha256 ?? null) !== sourceSha256) {
+      if (newShards) await putShardFile(s3, bucket, actualSha, shardBytes);
       const history = current.history.map((entry, index) =>
-        index === 0 ? { ...entry, sourceSha256 } : entry);
+        index === 0 ? { ...entry, sourceSha256, shardIndexSha256 } : entry);
       const patched = projectManifestFromHistory(history, current.revoked ?? [], new Date().toISOString());
       assertManifestInvariants(patched, retentionLimit);
       await putObject(s3, bucket, LATEST_KEY, Buffer.from(JSON.stringify(patched, null, 2) + "\n"), "application/json");
       console.log(JSON.stringify({
-        status: "metadata-updated", sha256: actualSha, sourceSha256, key: binaryKey
+        status: "metadata-updated", sha256: actualSha, sourceSha256, shardIndexSha256, key: binaryKey
       }, null, 2));
       return;
     }
@@ -446,6 +473,7 @@ async function main() {
   }
 
   await putObject(s3, bucket, binaryKey, validated.bytes, "application/octet-stream");
+  await putShardFile(s3, bucket, actualSha, shardBytes);
   const statsBody = Buffer.from(JSON.stringify({
     ...localStats,
     sha256: actualSha,

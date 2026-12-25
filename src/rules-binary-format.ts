@@ -119,3 +119,66 @@ export function validateEdnsV1Buffer(
 
   return { count, poolBytes, index, pool, bytes };
 }
+
+// ---------------------------------------------------------------------------
+// Sharded file (EDNS-S1). One R2 object holds an index and SHARD_COUNT EDNS-v1
+// tables. A cold isolate reads the index and the one table its query needs
+// instead of the whole ~10 MB snapshot.
+//
+//   0   u32 magic, u16 version, u16 shard count, u32 rule count, u32 zero
+//   16  per shard: u32 offset, u32 length, 32-byte SHA-256 of that table
+//
+// Integrity: the manifest carries the SHA-256 of the index, and the index
+// carries the SHA-256 of every table. Changing SHARD_COUNT or shardOf() makes
+// published files unreadable, so either change needs a new version number.
+export const SHARD_MAGIC = 0x58534445; // "EDSX"
+export const SHARD_VERSION = 1;
+export const SHARD_COUNT = 64;
+const SHARD_ENTRY_BYTES = 40;
+export const SHARD_INDEX_BYTES = 16 + SHARD_COUNT * SHARD_ENTRY_BYTES;
+
+export interface ShardIndex {
+  readonly rules: number;
+  readonly shards: ReadonlyArray<{ offset: number; length: number; sha256: string }>;
+}
+
+// Every rule that can match a name is a suffix of it, and all suffixes of two
+// or more labels share the last two labels. Hashing those puts them together.
+// A single-label rule has no such key; the compiler copies it to every shard.
+export function shardOf(domain: string): number {
+  let end = domain.length;
+  if (end > 0 && domain.charCodeAt(end - 1) === 0x2e) end--;
+  const lastDot = end > 0 ? domain.lastIndexOf(".", end - 1) : -1;
+  const start = lastDot > 0 ? domain.lastIndexOf(".", lastDot - 1) + 1 : 0;
+  let hash = 0x811c9dc5; // FNV-1a
+  for (let i = start; i < end; i++) {
+    const code = domain.charCodeAt(i);
+    hash = Math.imul(hash ^ (code >= 65 && code <= 90 ? code + 32 : code), 0x01000193);
+  }
+  return ((hash ^ (hash >>> 16)) >>> 0) % SHARD_COUNT;
+}
+
+export function parseShardIndex(input: ArrayBuffer | ArrayBufferView): ShardIndex {
+  const { buffer, byteOffset, byteLength, bytes } = normalizeBinaryInput(input);
+  if (byteLength !== SHARD_INDEX_BYTES) {
+    throw new Error(`Shard index length mismatch: expected ${SHARD_INDEX_BYTES}, got ${byteLength}`);
+  }
+  const view = new DataView(buffer, byteOffset, byteLength);
+  if (view.getUint32(0, true) !== SHARD_MAGIC) throw new Error("Invalid shard index magic bytes");
+  if (view.getUint16(4, true) !== SHARD_VERSION || view.getUint16(6, true) !== SHARD_COUNT) {
+    throw new Error("Unsupported shard index version");
+  }
+  const shards = [];
+  let expectedOffset = SHARD_INDEX_BYTES;
+  for (let i = 0; i < SHARD_COUNT; i++) {
+    const at = 16 + i * SHARD_ENTRY_BYTES;
+    const offset = view.getUint32(at, true);
+    const length = view.getUint32(at + 4, true);
+    if (offset !== expectedOffset) throw new Error(`Shard ${i} is not contiguous`);
+    expectedOffset += length;
+    let sha256 = "";
+    for (let j = at + 8; j < at + SHARD_ENTRY_BYTES; j++) sha256 += bytes[j].toString(16).padStart(2, "0");
+    shards.push({ offset, length, sha256 });
+  }
+  return { rules: view.getUint32(8, true), shards };
+}

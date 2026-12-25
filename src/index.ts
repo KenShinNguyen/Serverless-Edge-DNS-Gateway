@@ -1151,7 +1151,8 @@ async function handleDNSQuery(request, context) {
         ? await ruleSnapshotManager.evaluate(domain, context.env?.RULES_BUCKET, context)
         : 'PASS';
       const snapshotHealth = ruleSnapshotManager.getHealth();
-      const fallbackDecision = AD_BLOCK_ENABLED && !snapshotHealth.active && isFallbackDomainBlocked(domain)
+      const fallbackDecision = AD_BLOCK_ENABLED && (!snapshotHealth.active || binaryDecision === 'UNAVAILABLE') &&
+          isFallbackDomainBlocked(domain)
         ? 'BLOCK'
         : 'PASS';
       if (binaryDecision === 'BLOCK' || fallbackDecision === 'BLOCK') {
@@ -1234,9 +1235,10 @@ async function handleRequest(request, context) {
       return new Response('Method Not Allowed', { status: 405, headers: { ...headers, Allow: 'GET' } });
     }
     const bucket = context.env?.RULES_BUCKET;
-    await ruleSnapshotManager.evaluate('', bucket, context);
+    // A real name, so readiness covers reading a rule shard and not only the index.
+    const probe = await ruleSnapshotManager.evaluate('doubleclick.net', bucket, context);
     const snapshot = ruleSnapshotManager.getHealth();
-    const ready = snapshot.active &&
+    const ready = snapshot.active && probe !== 'UNAVAILABLE' &&
       (!gatewayRequired(context.env) || isGatewayLocation(context.env?.UPSTREAM_PRIMARY));
     const ageMs = snapshot.generatedAtMs === null ? null : Date.now() - snapshot.generatedAtMs;
     const ageSeconds = ageMs === null || ageMs < 0 ? null : Math.floor(ageMs / 1000);
@@ -1252,6 +1254,9 @@ async function handleRequest(request, context) {
     return Response.json({
       ready,
       rules_status: snapshot.status,
+      rules_count: snapshot.ruleCount,
+      // Rule shards in this isolate, or null when it holds the whole binary.
+      rules_shards_loaded: snapshot.shardsLoaded,
       rules_cache: ruleSnapshotManager.getCacheStats(),
       snapshot_age_seconds: ageSeconds,
       snapshot_overdue: ageSeconds === null ? null : ageSeconds >= 86400,

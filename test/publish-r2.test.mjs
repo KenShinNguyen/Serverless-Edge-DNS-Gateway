@@ -140,7 +140,7 @@ test("missing-object classifier does not hide 403", () => {
 
 test("history entries retain rules metadata", () => {
   const retained = buildRetainedVersions(null, entry(a, "v1", 123), 1);
-  assert.deepEqual(retained[0], entry(a, "v1", 123));
+  assert.deepEqual(retained[0], { ...entry(a, "v1", 123), shardIndexSha256: null });
 });
 
 // sourceSha256 là thứ healthcheck.py edge dùng để biết production có đang phục

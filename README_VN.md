@@ -15,7 +15,7 @@ Resolver DNS-over-HTTPS (DoH) chạy trên **Cloudflare Workers** (gói Free): c
 *   **Định tuyến NextDNS theo domain**: gửi YouTube/Reddit (hoặc danh sách tuỳ chọn) tới một hồ sơ NextDNS.
 *   **Geo-bypass, chặn TLD nội bộ, điều hướng CNAME, lọc loại truy vấn sớm** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Profile Apple** `.mobileconfig` (iOS, macOS 26) và trang landing tĩnh.
-*   **Khởi động lạnh**: Truy vấn DNS chờ tối đa 1 giây để nạp bộ quy tắc đầu tiên từ R2. Trong lúc Worker tiếp tục tải ở nền, bộ lọc quảng cáo tại edge chỉ dùng danh sách dự phòng nhúng sẵn. Truy vấn vẫn được chuyển tiếp theo cấu hình upstream.
+*   **Khởi động lạnh**: Truy vấn DNS chờ tối đa 1 giây để nạp bộ quy tắc đầu tiên từ R2. Trong lúc Worker tiếp tục tải ở nền, bộ lọc quảng cáo tại edge chỉ dùng danh sách dự phòng nhúng sẵn. Truy vấn vẫn được chuyển tiếp theo cấu hình upstream. Isolate mới chỉ đọc một index nhỏ và shard rule chứa tên đang hỏi (khoảng 130 KB), không đọc cả file 9,8 MB. Nếu không đọc được shard đó trong cùng 1 giây này, truy vấn dùng danh sách dự phòng.
 *   **Cache theo TTL**: header `Cache-Control` lấy từ TTL nhỏ nhất của bản ghi (RFC 8484 §5.1, tính cả SOA MINIMUM với câu trả lời phủ định, tối đa 1 giờ) để client tái sử dụng câu trả lời.
 
 ---
@@ -117,7 +117,8 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 - `rules_status` có thể là `uninitialized`, `ready`, `stale` hoặc `degraded`. Khi làm mới thất bại, Worker vẫn dùng bản đã xác minh và báo `stale`. Trường `ready` vẫn có thể là `true`.
 - `snapshot_age_seconds` tính từ `generatedAt` của bộ quy tắc. Từ 24 giờ, `snapshot_overdue` chuyển thành `true`. Cả hai là `null` nếu không xác định được tuổi. Khi chạy, `healthcheck.py` cảnh báo trên GitHub Actions nếu bản đang dùng đã đủ 24 giờ hoặc có trạng thái `stale`.
 - `last_reload_success` là thời điểm UTC kiểm tra hoặc nạp thành công gần nhất, kể cả khi hash giữ nguyên. `last_reload_error` là mã lỗi hiện tại, trở về `null` khi phục hồi. Lần kiểm tra chạy nền có thể chỉ hiện kết quả ở truy vấn kế tiếp.
-- `rules_cache` đếm các lần truy cập cache nhị phân trong từng isolate. `hits` là số lần đọc bản hợp lệ, `misses` là số lần không tìm thấy, `read_errors` gồm lỗi đọc và dữ liệu hỏng, `write_errors` là số lỗi ghi. Truy vấn dùng bảng sẵn trong RAM không tăng các bộ đếm này.
+- `rules_count` là số rule của snapshot đang dùng. `rules_shards_loaded` là số shard (trên tổng 64) mà isolate này đã nạp, hoặc `null` khi nó nạp cả file nhị phân (snapshot công bố trước v2.2).
+- `rules_cache` đếm các lần đọc cache (index, shard hoặc cả file nhị phân) trong từng isolate. `hits` là số lần đọc bản hợp lệ, `misses` là số lần không tìm thấy, `read_errors` gồm lỗi đọc và dữ liệu hỏng, `write_errors` là số lỗi ghi. Truy vấn dùng bảng sẵn trong RAM không tăng các bộ đếm này.
 - `gateway_circuits.primary` và `.fallback` cho biết trạng thái, số lỗi, số lượt bỏ qua và thời gian chờ thử lại (ms) của từng Gateway trong mỗi isolate. Giá trị `null` nghĩa là chưa cấu hình hoặc đã tắt. Trạng thái `closed` nhận truy vấn bình thường, `open` tạm bỏ qua Gateway. Khi `half_open`, một truy vấn thử lại trong khi các truy vấn khác đi theo thứ tự dự phòng đã cấu hình. Nếu thử lại vẫn lỗi kết nối, Worker chờ thêm 10 giây. Nếu không còn Gateway khả dụng và không có hồ sơ fail-open được phép, Worker trả SERVFAIL ngay.
 - `gateway_fail_open_count` đếm phản hồi nhận từ DNS dự phòng sau lỗi Gateway. Bộ đếm và lịch sử nạp chỉ thuộc phiên Worker (isolate) đang trả lời, được đặt lại khi khởi động lạnh.
 
@@ -131,7 +132,7 @@ npm run typecheck
 npm test               # node --test, không cần Cloudflare
 npm run test:integration  # biên dịch rule, đóng gói và kiểm thử Worker với R2 cục bộ và Gateway giả lập
 npm run compile-rules  # biên dịch rules/*.txt thành dist/rules/*.bin
-npm run benchmark-rules  # đo CPU và thời gian p50/p95/p99 trên Node cục bộ cho 100 lần nạp mỗi trường hợp, loại trừ thời gian đọc kho lưu trữ và mạng. Kết quả không đo hạn mức CPU của Workers.
+npm run benchmark-rules  # Linux: CPU của workerd khi nạp rule vào isolate mới, cả file so với chia shard (chạy compile-rules trước). Chỉ để so sánh các dòng với nhau, không phải CPU Workers tính hạn mức.
 npm run deploy:dry     # wrangler deploy --dry-run
 ```
 

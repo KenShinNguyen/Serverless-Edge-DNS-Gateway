@@ -7,6 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
+import { shardKey, verifyShardFile } from "./shard-file.mjs";
 
 export const LATEST_KEY = "compiled/latest.json";
 export const REVOKED_LIMIT = 5;
@@ -28,6 +29,7 @@ export function projectManifestFromHistory(history, revoked = [], publishedAt = 
     format: "EDNS-v1",
     sha256: head.sha256,
     sourceSha256: head.sourceSha256 ?? null,
+    shardIndexSha256: head.shardIndexSha256 ?? null,
     key: head.key,
     stats: head.stats,
     rules: head.rules,
@@ -58,6 +60,7 @@ export function assertManifestInvariants(manifest, retentionLimit = 5) {
     if (e.key !== expectedKey(e.sha256)) fail(`invalid history[${i}].key`);
     if (e.stats !== expectedStats(e.sha256)) fail(`invalid history[${i}].stats`);
     assertRules(e.rules, `history[${i}]`);
+    if (e.shardIndexSha256 != null && !SHA_RE.test(e.shardIndexSha256)) fail(`invalid history[${i}].shardIndexSha256`);
     if (typeof e.version !== "string" || !e.version) fail(`invalid history[${i}].version`);
     if (typeof e.generatedAt !== "string" || !e.generatedAt) fail(`invalid history[${i}].generatedAt`);
     historyShas.add(e.sha256);
@@ -65,7 +68,7 @@ export function assertManifestInvariants(manifest, retentionLimit = 5) {
   const head = manifest.history[0];
   // ?? null: sourceSha256 vắng mặt trên các manifest công bố trước khi trường
   // này tồn tại, và "không có khoá" với "khoá bằng null" phải được coi là một.
-  for (const field of ["sha256", "sourceSha256", "key", "stats", "rules", "version", "generatedAt"]) {
+  for (const field of ["sha256", "sourceSha256", "shardIndexSha256", "key", "stats", "rules", "version", "generatedAt"]) {
     if ((manifest[field] ?? null) !== (head[field] ?? null)) fail(`top-level ${field} does not match history[0]`);
   }
   const revoked = manifest.revoked ?? [];
@@ -99,7 +102,7 @@ async function getBytes(s3, bucket, key) { return bodyBytes((await s3.send(new G
 async function pruneUnpinned(s3, bucket, pinned) {
   const response = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: "compiled/", MaxKeys: 1000 }));
   const objects = (response.Contents ?? []).map((x) => x.Key).filter(Boolean).filter((key) => {
-    const m = /^compiled\/(?:rules|stats)-([0-9a-f]{64})\.(?:bin|json)$/.exec(key);
+    const m = /^compiled\/(?:rules|stats|shards)-([0-9a-f]{64})\.(?:bin|json)$/.exec(key);
     return m && !pinned.has(m[1]);
   }).map((Key) => ({ Key }));
   if (!objects.length) return 0;
@@ -122,6 +125,9 @@ export async function rollbackSnapshot(s3, bucket, { targetSha = "previous", rea
   const actualSha = createHash("sha256").update(validated.bytes).digest("hex");
   if (actualSha !== target.sha256) throw new Error(`Rollback target SHA mismatch: expected ${target.sha256}, got ${actualSha}`);
   if (validated.count !== target.rules) throw new Error(`Rollback target rule count mismatch: manifest=${target.rules}, binary=${validated.count}`);
+  if (target.shardIndexSha256) {
+    verifyShardFile(await getBytes(s3, bucket, shardKey(target.sha256)), { indexSha256: target.shardIndexSha256, rules: target.rules });
+  }
   const statsHead = await head(s3, bucket, target.stats);
   if (!Number.isInteger(statsHead.ContentLength) || statsHead.ContentLength <= 0) throw new Error(`Rollback target stats missing/empty: ${target.stats}`);
   const history = [target, ...current.history.filter((x) => x.sha256 !== current.sha256 && x.sha256 !== target.sha256)].slice(0, retentionLimit);

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
 import { assertManifestInvariants, LATEST_KEY } from "./r2-state.mjs";
 import { resolveRetentionLimit } from "./publish-r2.mjs";
+import { shardKey, verifyShardFile } from "./shard-file.mjs";
 
 async function bodyString(body) {
   if (!body) return "";
@@ -56,10 +57,18 @@ export async function verifyAllHistoryStrict(s3, bucket, manifest, retentionLimi
       throw new Error(`R2 history[${index}] rule count mismatch: manifest=${entry.rules}, binary=${validated.count}`);
     }
 
+    if (entry.shardIndexSha256) {
+      verifyShardFile(await getBytes(s3, bucket, shardKey(entry.sha256)), {
+        indexSha256: entry.shardIndexSha256,
+        rules: entry.rules,
+      });
+    }
+
     verified.push({
       sha256: entry.sha256,
       binaryBytes: validated.bytes.byteLength,
       rules: validated.count,
+      sharded: !!entry.shardIndexSha256,
       statsBytes: statsHead.ContentLength,
     });
   }

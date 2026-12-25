@@ -35,6 +35,7 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   t.after(() => mf.dispose());
   const bucket = await mf.getR2Bucket('RULES_BUCKET');
   await bucket.put(manifest.key, await readFile('dist/rules/' + manifest.object));
+  await bucket.put(`compiled/shards-${manifest.sha256}.bin`, await readFile('dist/rules/' + manifest.shardObject));
   await bucket.put('compiled/latest.json', JSON.stringify(manifest));
 
   const origin = 'https://worker.test';
@@ -52,6 +53,8 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   assert.equal(status.ready, true);
   assert.equal(status.version, 'local-build');
   assert.equal(status.rules_source, 'r2');
+  assert.equal(status.rules_count, manifest.rules);
+  assert.equal(status.rules_shards_loaded, 1);
   assert.equal(status.blocklist_sha256, manifest.sha256);
   assert.equal(status.source_sha256, manifest.sourceSha256);
 
