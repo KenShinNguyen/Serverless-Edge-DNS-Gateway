@@ -93,7 +93,8 @@ let ECS_ALLOWLIST = new Set(DEFAULT_ECS_ALLOWLIST);
 const ECS_PREFIX_V4 = 24;
 const ECS_PREFIX_V6 = 48;
 
-// Block query types early to save Worker requests (Free plan: 100k/day)
+// Answer these query types at the edge. This saves upstream queries only: the
+// query has already reached the Worker, so it still counts against the quota.
 let BLOCK_ANY = false;    // TYPE 255 — ANY queries
 let BLOCK_AAAA = false;   // TYPE 28  — IPv6 queries
 let BLOCK_PTR = false;    // TYPE 12  — Reverse DNS
@@ -269,6 +270,21 @@ function skipQuestions(v, qdcount) {
   return off;
 }
 
+// A question name starts right after the header, so a compression pointer has
+// nothing valid to point at, and the 0x40/0x80 label types are not in use
+// (RFC 1035 §4.1.4, RFC 6891 §5). skipName walks over both. Accepting them
+// would forward a query whose domain the rule layer could not read.
+function hasPlainQuestionName(v) {
+  let off = 12;
+  while (off < v.length && off - 12 < 255) {
+    const len = v[off];
+    if (len === 0) return true;
+    if (len > 63) return false;
+    off += len + 1;
+  }
+  return false;
+}
+
 // Extract QTYPE from first question section
 function extractQtype(buf) {
   try {
@@ -355,13 +371,16 @@ function hasLoopbackInAnswer(buf) {
 // Smallest TTL across every resource record in a response, or null when the
 // response carries none. RFC 8484 §5.1 ties the HTTP freshness lifetime of a
 // DoH response to this value: cache for longer and a client keeps serving a
-// record the authoritative server has already expired.
+// record the authoritative server has already expired. For a negative answer the
+// SOA MINIMUM field is a second upper bound (RFC 2308 §5).
 function minResponseTtl(buf) {
   try {
     const v = new Uint8Array(buf);
     if (v.length < 12) return null;
     const qd = (v[4] << 8) | v[5];
-    const rrCount = ((v[6] << 8) | v[7]) + ((v[8] << 8) | v[9]) + ((v[10] << 8) | v[11]);
+    const an = (v[6] << 8) | v[7];
+    const authorityEnd = an + ((v[8] << 8) | v[9]);
+    const rrCount = authorityEnd + ((v[10] << 8) | v[11]);
     let off = skipQuestions(v, qd);
     if (off < 0) return null;
     let min = null;
@@ -369,10 +388,15 @@ function minResponseTtl(buf) {
       off = skipName(v, off);
       if (off < 0 || off + 10 > v.length) break;
       const type = (v[off] << 8) | v[off + 1];
-      const ttl = ((v[off + 4] << 24) | (v[off + 5] << 16) | (v[off + 6] << 8) | v[off + 7]) >>> 0;
+      let ttl = ((v[off + 4] << 24) | (v[off + 5] << 16) | (v[off + 6] << 8) | v[off + 7]) >>> 0;
       const rdlen = (v[off + 8] << 8) | v[off + 9];
       off += 10 + rdlen;
       if (off > v.length) break;
+      // MINIMUM is the last 32-bit field of the SOA rdata, after two names of at
+      // least one byte each and four other 32-bit fields.
+      if (type === 6 && i >= an && i < authorityEnd && rdlen >= 22) {
+        ttl = Math.min(ttl, ((v[off - 4] << 24) | (v[off - 3] << 16) | (v[off - 2] << 8) | v[off - 1]) >>> 0);
+      }
       // OPT (RFC 6891) reuses the TTL field for flags and an extended RCODE —
       // reading it as a lifetime would pin max-age to whatever those bits spell
       if (type === 41) continue;
@@ -388,6 +412,8 @@ function minResponseTtl(buf) {
 // TTL directly saves requests.
 // `body` is either a response buffer to read TTLs out of, an explicit TTL in
 // seconds for a locally synthesised answer, or null for "must not be reused".
+// `private`: an answer can depend on the token and the client subnet, and
+// `public` would let a shared cache store it despite the Authorization header.
 function safeDiagnosticHeaders(extra = {}) {
   const safe = {};
   for (const [name, rawValue] of Object.entries(extra)) {
@@ -403,7 +429,7 @@ function safeDiagnosticHeaders(extra = {}) {
 function dnsHeaders(cors, body, extra = {}) {
   const ttl = body === null || typeof body === 'number' ? body : minResponseTtl(body);
   const headers = { ...cors, ...safeDiagnosticHeaders(extra), 'Content-Type': 'application/dns-message' };
-  headers['Cache-Control'] = ttl === null ? 'no-store' : `public, max-age=${Math.min(ttl, MAX_RESPONSE_TTL)}`;
+  headers['Cache-Control'] = ttl === null ? 'no-store' : `private, max-age=${Math.min(ttl, MAX_RESPONSE_TTL)}`;
   return headers;
 }
 
@@ -465,6 +491,8 @@ function buildEmptyResponse(query, rcode) {
 const buildNxdomain = (query) => buildEmptyResponse(query, 3);
 // NODATA: NOERROR with ANCOUNT=0 — the name exists, but not for this QTYPE.
 const buildNodata = (query) => buildEmptyResponse(query, 0);
+// NOTIMP: an Opcode other than QUERY (UPDATE, NOTIFY, ...).
+const buildNotimp = (query) => buildEmptyResponse(query, 4);
 // SERVFAIL: we could not get an answer from any upstream.
 const buildServfail = (query) => buildEmptyResponse(query, 2);
 
@@ -1039,6 +1067,12 @@ async function handleDNSQuery(request, context) {
 
   let query;
   if (request.method === 'POST') {
+    // RFC 8484 §4.1. A missing header is tolerated so an existing client that
+    // omits it keeps resolving; a header naming another type is refused.
+    const contentType = request.headers.get('Content-Type');
+    if (contentType && contentType.split(';')[0].trim().toLowerCase() !== 'application/dns-message') {
+      return new Response('Unsupported media type', { status: 415, headers: cors });
+    }
     const declared = Number(request.headers.get('Content-Length') || 0);
     if (declared > MAX_QUERY_BYTES) return new Response('Query too large', { status: 413, headers: cors });
     query = await request.arrayBuffer();
@@ -1070,8 +1104,11 @@ async function handleDNSQuery(request, context) {
   // câu đầu, để lọt chính sách cho các câu sau.
   const head = new Uint8Array(query);
   if (head.length < 12 || (head[2] & 0x80) !== 0 || ((head[4] << 8) | head[5]) !== 1 ||
-      skipQuestions(head, 1) < 0 || skipName(head, 12) - 12 > 255) {
+      skipQuestions(head, 1) < 0 || !hasPlainQuestionName(head)) {
     return new Response('Malformed DNS query', { status: 400, headers: cors });
+  }
+  if ((head[2] & 0x78) !== 0) {
+    return new Response(buildNotimp(query), { headers: dnsHeaders(cors, null) });
   }
   const deadline = Date.now() + DNS_DEADLINE_MS;
 
