@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { __internals as w } from '../src/index.ts';
-import { response, record, opt } from './helpers.mjs';
+import { response, record, opt, u32 } from './helpers.mjs';
 
 test('minResponseTtl returns the smallest TTL across all sections', () => {
   const r = response({
@@ -22,6 +22,20 @@ test('minResponseTtl returns null when the response carries no records', () => {
   assert.equal(w.minResponseTtl(response({ answers: [] })), null);
 });
 
+// MNAME and RNAME as root, then SERIAL, REFRESH, RETRY, EXPIRE, MINIMUM.
+const soa = ({ ttl, minimum }) => record({ type: 6, ttl, rdata: [0, 0, ...[1, 7200, 900, 86400, minimum].flatMap(u32)] });
+
+test('minResponseTtl caps a negative answer at the SOA MINIMUM', () => {
+  const nxdomain = (rr) => response({ flags: 0x8183, authority: [rr] });
+  assert.equal(w.minResponseTtl(nxdomain(soa({ ttl: 3600, minimum: 60 }))), 60);
+  assert.equal(w.minResponseTtl(nxdomain(soa({ ttl: 30, minimum: 3600 }))), 30);
+  assert.equal(w.minResponseTtl(nxdomain(record({ type: 6, ttl: 90, rdata: [0, 0] }))), 90, 'short rdata has no MINIMUM');
+});
+
+test('minResponseTtl does not read MINIMUM from an SOA that was itself asked for', () => {
+  assert.equal(w.minResponseTtl(response({ answers: [soa({ ttl: 3600, minimum: 60 })] })), 3600);
+});
+
 test('minResponseTtl handles a large TTL without sign overflow', () => {
   const r = response({ answers: [record({ ttl: 0x8000000A })] });
   assert.equal(w.minResponseTtl(r), 0x8000000A);
@@ -37,12 +51,12 @@ test('dnsHeaders derives max-age from the response TTL', () => {
   const r = response({ answers: [record({ ttl: 120 })] });
   const h = w.dnsHeaders({}, r);
   assert.equal(h['Content-Type'], 'application/dns-message');
-  assert.equal(h['Cache-Control'], 'public, max-age=120');
+  assert.equal(h['Cache-Control'], 'private, max-age=120');
 });
 
 test('dnsHeaders caps max-age so a multi-day upstream TTL cannot pin a client', () => {
   const r = response({ answers: [record({ ttl: 86400 })] });
-  assert.equal(w.dnsHeaders({}, r)['Cache-Control'], `public, max-age=${w.MAX_RESPONSE_TTL}`);
+  assert.equal(w.dnsHeaders({}, r)['Cache-Control'], `private, max-age=${w.MAX_RESPONSE_TTL}`);
 });
 
 test('dnsHeaders says no-store when no TTL can be determined', () => {
@@ -50,8 +64,8 @@ test('dnsHeaders says no-store when no TTL can be determined', () => {
 });
 
 test('dnsHeaders accepts an explicit TTL for locally synthesised answers', () => {
-  assert.equal(w.dnsHeaders({}, w.LOCAL_RESPONSE_TTL)['Cache-Control'], `public, max-age=${w.LOCAL_RESPONSE_TTL}`);
-  assert.equal(w.dnsHeaders({}, 0)['Cache-Control'], 'public, max-age=0', 'an explicit zero TTL is honoured');
+  assert.equal(w.dnsHeaders({}, w.LOCAL_RESPONSE_TTL)['Cache-Control'], `private, max-age=${w.LOCAL_RESPONSE_TTL}`);
+  assert.equal(w.dnsHeaders({}, 0)['Cache-Control'], 'private, max-age=0', 'an explicit zero TTL is honoured');
   assert.equal(w.dnsHeaders({}, null)['Cache-Control'], 'no-store', 'null means the answer must not be reused');
 });
 

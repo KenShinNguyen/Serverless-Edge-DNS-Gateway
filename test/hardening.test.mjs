@@ -38,6 +38,72 @@ test('a truncated question is rejected', async () => {
   assert.equal(res.status, 400);
 });
 
+test('a question name with a compression pointer or reserved label type is rejected', async () => {
+  const { default: worker } = await loadModule();
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('must not be called'); };
+  const header = [...new Uint8Array(query()).subarray(0, 12)];
+  const names = [
+    [0xc0, 12],
+    [3, 97, 100, 115, 0xc0, 12],
+    [0x40, ...Array(64).fill(97), 0],
+    [0x80, ...Array(128).fill(97), 0],
+    [...Array(4).fill([63, ...Array(63).fill(97)]).flat(), 0] // 257 bytes
+  ];
+  for (const name of names) {
+    const res = await post(worker, new Uint8Array([...header, ...name, 0, 1, 0, 1]));
+    assert.equal(res.status, 400, `name starting with ${name[0]}`);
+  }
+  assert.equal(calls, 0);
+});
+
+test('a maximum-length name and the root name are still accepted', async () => {
+  const { default: worker } = await loadModule();
+  globalThis.fetch = async (_input, init) => good(init);
+  const longest = [63, 63, 63, 61].map(n => 'a'.repeat(n)).join('.'); // 255 bytes on the wire
+  for (const name of [longest, '.']) {
+    const res = await post(worker, query({ questions: [{ name, type: 2 }] }));
+    assert.equal(res.status, 200);
+    assert.equal(rcodeOf(await res.arrayBuffer()), 0);
+  }
+});
+
+test('an Opcode other than QUERY gets NOTIMP without an upstream call', async () => {
+  const { default: worker } = await loadModule();
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('must not be called'); };
+  const res = await post(worker, query({ flags: 5 << 11 }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(rcodeOf(await res.arrayBuffer()), 4);
+  assert.equal(calls, 0);
+});
+
+test('POST with another media type gets 415; parameters and a missing header are accepted', async () => {
+  const { default: worker } = await loadModule();
+  globalThis.fetch = async (_input, init) => good(init);
+  const status = async (headers) => (await post(worker, query(), {}, headers)).status;
+  assert.equal(await status({ 'Content-Type': 'text/plain' }), 415);
+  assert.equal(await status({ 'Content-Type': 'application/dns-json' }), 415);
+  assert.equal(await status({ 'Content-Type': 'Application/DNS-Message; charset=utf-8' }), 200);
+  assert.equal(await status({}), 200);
+});
+
+test('with two different tokens, the device token cannot read /health', async () => {
+  const { default: worker } = await loadModule();
+  globalThis.fetch = async (_input, init) => good(init);
+  const env = { RULES_BUCKET, DOH_TOKEN: 'device', DOH_ACCESS_TOKEN: 'admin' };
+  const send = (path, token, init = {}) => worker.fetch(
+    new Request(`https://dns.example.workers.dev${path}`, { ...init, headers: token ? { Authorization: `Bearer ${token}` } : {} }),
+    env, { waitUntil() {} }
+  );
+  assert.equal((await send('/health', 'device')).status, 401);
+  assert.equal((await send('/health', 'admin')).status, 200);
+  assert.equal((await send('/dns-query/device', null, { method: 'POST', body: query() })).status, 200);
+  assert.equal((await send('/dns-query/admin', null, { method: 'POST', body: query() })).status, 404);
+  assert.match(await (await send('/apple/device')).text(), /\/dns-query\/device</);
+});
+
 test('oversized POST bodies and GET parameters get 413', async () => {
   const { default: worker } = await loadModule();
   const big = new Uint8Array(5000);

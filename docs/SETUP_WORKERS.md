@@ -103,6 +103,17 @@ npx wrangler secret put GATEWAY_FAIL_OPEN_UPSTREAM   # URL DoH hồ sơ NextDNS
 npx wrangler secret put UPSTREAM_FALLBACK    # (khuyến nghị) URL DoH của Gateway location thứ hai
 ```
 
+Đặt `DOH_TOKEN` và `DOH_ACCESS_TOKEN` **khác nhau**. Nếu chỉ có `DOH_ACCESS_TOKEN`,
+Worker dùng nó làm luôn token trên đường dẫn, nên mọi thiết bị đều giữ token đọc được
+`/health`. Tách hai token trên Worker đang chạy mà không làm thiết bị mất kết nối:
+
+1. Đặt `DOH_TOKEN` bằng **giá trị hiện tại** của `DOH_ACCESS_TOKEN`. Thiết bị không phải cài lại.
+2. Đặt `DOH_ACCESS_TOKEN` trên Worker thành chuỗi ngẫu nhiên mới.
+3. Cập nhật secret `DOH_ACCESS_TOKEN` trên GitHub cùng giá trị mới. Giữa bước 2 và 3,
+   healthcheck trong Actions sẽ báo 401.
+4. Client nào gửi token cũ qua `Authorization: Bearer` tới `/dns-query` phải đổi sang
+   token mới, hoặc chuyển sang dạng `/dns-query/<DOH_TOKEN>`.
+
 `UPSTREAM_FALLBACK` phải là một Gateway location **khác** `UPSTREAM_PRIMARY`
 (`https://<slug>.cloudflare-gateway.com/dns-query`). Ở chế độ gateway, mọi giá trị
 không phải `*.cloudflare-gateway.com` đều bị bỏ qua. Thiếu nó thì chỉ cần Gateway

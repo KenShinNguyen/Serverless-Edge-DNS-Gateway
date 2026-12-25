@@ -183,3 +183,10 @@ test("runtime contract: _routes.json covers every route wrangler sends to the Wo
     );
   }
 });
+
+test("runtime contract: Workers Logs does not store every DNS query", () => {
+  // URL chứa token trên đường dẫn và ?dns=<truy vấn>. Bật lại invocation log là
+  // ghi toàn bộ lịch sử tên miền vào tài khoản Cloudflare mà không ai thấy.
+  assert.match(wranglerConfig, /^\s*"invocation_logs"\s*:\s*false/m);
+  assert.match(wranglerConfig, /^\s*"redact_query_string"\s*:\s*true/m);
+});

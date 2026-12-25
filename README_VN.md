@@ -16,7 +16,7 @@ Resolver DNS-over-HTTPS (DoH) chạy trên **Cloudflare Workers** (gói Free): c
 *   **Geo-bypass, chặn TLD nội bộ, điều hướng CNAME, lọc loại truy vấn sớm** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Profile Apple** `.mobileconfig` (iOS, macOS 26) và trang landing tĩnh.
 *   **Khởi động lạnh**: Truy vấn DNS chờ tối đa 1 giây để nạp bộ quy tắc đầu tiên từ R2. Trong lúc Worker tiếp tục tải ở nền, bộ lọc quảng cáo tại edge chỉ dùng danh sách dự phòng nhúng sẵn. Truy vấn vẫn được chuyển tiếp theo cấu hình upstream.
-*   **Cache theo TTL**: header `Cache-Control` lấy từ TTL nhỏ nhất của bản ghi (RFC 8484 §5.1, tối đa 1 giờ) để client tái sử dụng câu trả lời.
+*   **Cache theo TTL**: header `Cache-Control` lấy từ TTL nhỏ nhất của bản ghi (RFC 8484 §5.1, tính cả SOA MINIMUM với câu trả lời phủ định, tối đa 1 giờ) để client tái sử dụng câu trả lời.
 
 ---
 
@@ -45,11 +45,11 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_NEXTDNS` | *(trống, tắt)* | **Secret.** `https://dns.nextdns.io/<id>`. |
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Danh sách domain gửi tới NextDNS. |
 | `DOH_TOKEN` | *(trống)* | **Secret.** Khi đặt, mọi route cần token trong path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
-| `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health` và `/dns-query` (dùng bởi healthcheck CI). |
-| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Bật `BLOCK_HTTPS` giảm khoảng 1/3 số request (đổi lại mất gợi ý HTTP/3/ECH qua DNS). |
+| `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health` và `/dns-query` (dùng bởi healthcheck CI). Đặt khác `DOH_TOKEN`: nếu chỉ có biến này, nó cũng là token trên đường dẫn của mọi thiết bị. |
+| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Việc này giảm truy vấn lên upstream, không giảm hạn mức Workers: truy vấn đã tới Worker thì đã bị tính. `BLOCK_HTTPS` còn làm mất gợi ý HTTP/3/ECH qua DNS. |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN cho `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(trống)* | Chỉ cần khi website gọi endpoint bằng JavaScript. |
-| *(cố định)* | 2 s / upstream, 4,5 s / truy vấn, ≤ 4 KB, 1 câu hỏi | Trần thời gian và kích thước; hết thời gian → SERVFAIL, truy vấn sai định dạng → 400/413. |
+| *(cố định)* | 2 s / upstream, 4,5 s / truy vấn, ≤ 4 KB, 1 câu hỏi | Trần thời gian và kích thước; hết thời gian → SERVFAIL, truy vấn sai định dạng → 400/413, sai `Content-Type` → 415, Opcode khác QUERY → NOTIMP. |
 | `DEBUG_ENABLED` | *(trống)* | `true` để bật `/debug`. |
 
 > [!WARNING]

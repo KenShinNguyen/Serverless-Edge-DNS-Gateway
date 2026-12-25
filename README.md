@@ -16,7 +16,7 @@ A DNS-over-HTTPS (DoH) resolver on **Cloudflare Workers** (Free plan). It blocks
 *   **Geo-bypass, private-TLD blocking, CNAME redirects, early query-type filtering** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Apple `.mobileconfig`** (iOS, macOS 26) and a static landing page.
 *   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies.
-*   **TTL-based caching**: `Cache-Control` follows the smallest record TTL (RFC 8484 §5.1, capped at 1 hour) so clients reuse answers.
+*   **TTL-based caching**: `Cache-Control` follows the smallest record TTL (RFC 8484 §5.1, SOA MINIMUM included for negative answers, capped at 1 hour) so clients reuse answers.
 
 ---
 
@@ -45,11 +45,11 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_NEXTDNS` | *(empty, off)* | **Secret.** `https://dns.nextdns.io/<id>`. |
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Domains sent to NextDNS. |
 | `DOH_TOKEN` | *(empty)* | **Secret.** When set, every route needs the token in the path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
-| `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health` and `/dns-query` (used by the CI health check). |
-| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. Enabling `BLOCK_HTTPS` cuts roughly a third of requests (at the cost of DNS-delivered HTTP/3/ECH hints). |
+| `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health` and `/dns-query` (used by the CI health check). Set it to a different value from `DOH_TOKEN`: if only this one is set, it is also the path token on every device. |
+| `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. This saves upstream queries, not Workers quota: a query that reached the Worker already counts. `BLOCK_HTTPS` also drops DNS-delivered HTTP/3/ECH hints. |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN for `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(empty)* | Only needed when a website calls the endpoint from JavaScript. |
-| *(fixed)* | 2 s / upstream, 4.5 s / query, ≤ 4 KB, 1 question | Time and size limits; out of time → SERVFAIL, malformed → 400/413. |
+| *(fixed)* | 2 s / upstream, 4.5 s / query, ≤ 4 KB, 1 question | Time and size limits; out of time → SERVFAIL, malformed → 400/413, wrong `Content-Type` → 415, Opcode other than QUERY → NOTIMP. |
 | `DEBUG_ENABLED` | *(empty)* | `true` enables `/debug`. |
 
 > [!WARNING]

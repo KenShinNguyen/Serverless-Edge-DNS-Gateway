@@ -16,11 +16,18 @@
     ]
   },
   "observability": {
-    "enabled": true,
-    // 100%: log gateway_fail_open / gateway_unavailable chỉ có giá trị nếu không
-    // bị lấy mẫu mất. ~25k request/ngày × ~4 KB ≈ 100 MB/ngày, dưới hạn mức
-    // 500 MB/ngày của gói Free (tính chung cả tài khoản).
-    "head_sampling_rate": 1
+    // URL của truy vấn GET chứa ?dns=<truy vấn>, tức tên miền người dùng hỏi.
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      // 100%: log gateway_fail_open / gateway_unavailable chỉ có giá trị nếu
+      // không bị lấy mẫu mất.
+      "head_sampling_rate": 1,
+      // Invocation log ghi URL (có token trên đường dẫn) và IP của MỌI truy vấn.
+      // Tắt đi thì chỉ còn các dòng console.* khi Gateway lỗi; Cloudflare vẫn gắn
+      // URL của request vào từng dòng đó. Số request và CPU xem ở tab Metrics.
+      "invocation_logs": false
+    }
   },
   // Không khai cron ở đây: Worker không export handler `scheduled`, nên mỗi
   // lần cron nổ là một lần chạy thất bại trong im lặng. Và cron cũng không
