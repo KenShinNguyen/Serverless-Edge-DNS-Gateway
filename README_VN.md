@@ -63,12 +63,16 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | :--- | :--- | :--- |
 | [rules/sources/*.txt](rules/sources) | Bạn | URL nguồn, chia theo nhóm. Nhóm nào dùng cho edge/Gateway/allowlist khai trong [config.env](config.env). |
 | [rules/custom_allowlists.txt](rules/custom_allowlists.txt) | Bạn | Allowlist riêng. Sửa file này để mở chặn lâu dài. |
+| [rules/critical_domains.txt](rules/critical_domains.txt) | Bạn | Domain không bao giờ được bị chặn (ngân hàng, dịch vụ công, Apple, Microsoft, Google…). File này chỉ để kiểm tra, không tự mở chặn. |
 | `rules/blocklists.txt`, `rules/allowlists.txt` | Workflow | Sinh tự động — đừng sửa tay. Allowlist = danh sách riêng + danh sách ngân hàng của AdGuard; domain trong allowlist bị trừ khỏi blocklist. |
 | `rules/private_tlds.txt`, `rules/redirect_rules.txt`, `rules/mullvad_upstream.txt` | Bạn | Phải giữ đồng bộ với [src/bundled-rules.ts](src/bundled-rules.ts) — Worker dùng bản nhúng trong bundle. |
 
-[update_lists.sh](update_lists.sh) lưu bản hợp lệ gần nhất (Last Known Good) theo từng URL chặn trong `.cache/feeds`. Nếu tải lỗi, không trích được tên miền hoặc số tên miền giảm quá 20%, workflow cảnh báo và dùng bản đã kiểm tra SHA-256 **dưới 24 giờ**. Các nguồn còn lại vẫn cập nhật. HTTP 304 xác nhận lại dữ liệu và gia hạn thời gian. Dùng bản dự phòng không gia hạn.
+[update_lists.sh](update_lists.sh) lưu bản hợp lệ gần nhất (Last Known Good) theo từng URL chặn trong `.cache/feeds`. Nếu tải lỗi, không trích được tên miền hoặc số tên miền giảm quá 20% hoặc tăng quá 50% (từ 1.000 tên miền trở lên), workflow cảnh báo và dùng bản đã kiểm tra SHA-256 **dưới 24 giờ**. Các nguồn còn lại vẫn cập nhật. HTTP 304 xác nhận lại dữ liệu và gia hạn thời gian. Dùng bản dự phòng không gia hạn.
 
 - Đặt biến GitHub Actions `LKG_MAX_AGE_HOURS` để đổi giới hạn theo giờ nguyên, `0` để tắt dự phòng. `max_drop_percent` khi chạy tay áp dụng cho từng nguồn và danh sách tổng.
+- Nguồn tăng đột biến bị giữ ở bản cũ tối đa 24 giờ, sau đó workflow dừng với lỗi. Nếu bạn đã xem và thấy đúng, chạy tay một lần với `max_growth_percent` cao hơn. Danh sách tổng tăng quá 10% chỉ sinh cảnh báo.
+- Nếu một nguồn chặn domain trong `rules/critical_domains.txt`, lần cập nhật dừng, danh sách đang chạy được giữ nguyên và lỗi ghi rõ rule cùng nguồn. Nếu nguồn chặn nhầm, thêm domain đó vào `rules/custom_allowlists.txt`.
+- Trang tổng kết của mỗi lần chạy Update DNS Blocklists có bảng theo nguồn: trạng thái, số domain, mức thay đổi và số domain chỉ nguồn đó chặn (sẽ hết bị chặn nếu bỏ nguồn).
 - Dừng cập nhật nếu cần bản dự phòng mà cache thiếu, hỏng hoặc hết hạn, nếu mọi nguồn chặn đều lỗi, hoặc nếu tải allowlist thất bại. Lần đầu hoặc sau khi GitHub xoá cache cần tải thành công toàn bộ nguồn.
 - Danh sách tổng vẫn phải đạt ít nhất 50.000 tên miền (`MIN_DOMAINS`), không giảm quá ngưỡng cho phép và không vượt 25 MiB. GitHub Actions chỉ lưu cache khi job thành công. Tuổi snapshot trên `/health` tính cho cả bộ quy tắc. Xem cảnh báo trong lần chạy Update DNS Blocklists để biết tuổi từng nguồn dự phòng.
 

@@ -135,6 +135,8 @@ jobs:
           check_domains rules/private_tlds.txt "private_tlds.txt"
           check_domains rules/mullvad_upstream.txt "mullvad_upstream.txt"
 
+          check_domains rules/critical_domains.txt "critical_domains.txt"
+
           # redirect_rules.txt là "<nguồn> <đích>" — một cột lẻ nghĩa là dòng bị
           # cắt mất vế đích, và edge function sẽ bỏ qua nó trong im lặng.
           bad_redirect=$(grep -vE '^[[:space:]]*(#|!|$)' rules/redirect_rules.txt \

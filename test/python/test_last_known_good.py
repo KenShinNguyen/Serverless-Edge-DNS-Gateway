@@ -15,7 +15,8 @@ class LastKnownGoodTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for path in ("update_lists.sh", "config.env", "scripts/lib.sh", "scripts/check-rule-drop.mjs"):
+        for path in ("update_lists.sh", "config.env", "scripts/lib.sh", "scripts/check-rule-drop.mjs",
+                     "scripts/feed-report.mjs", "scripts/critical-domains.mjs"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, self.root / path)
         self.rules = self.root / "rules"
@@ -24,6 +25,7 @@ class LastKnownGoodTest(unittest.TestCase):
         (sources / "block.txt").write_text("https://feeds/a\nhttps://feeds/b\n")
         (sources / "allow.txt").write_text("https://feeds/bank\n")
         (self.rules / "custom_allowlists.txt").write_text("safe.example\n")
+        (self.rules / "critical_domains.txt").write_text("# comment\nwww.vital.example\n")
         self.feed("bank", "bank.example\n")
         self.feed("a", "ads.example\nsafe.example\nbank.example\n")
         self.feed("b", "tracker.example\n")
@@ -118,3 +120,50 @@ esac
         self.feed("bank", "404")
         self.update(30, ok=False)
         self.assertEqual(self.outputs(), previous)
+
+    def test_sudden_growth_keeps_the_last_good_feed_until_raised_by_hand(self):
+        small = "".join(f"d{i}.example\n" for i in range(1500))
+        self.feed("a", small)
+        self.update()
+        self.feed("a", small + "".join(f"new{i}.example\n" for i in range(1000)))
+        output = self.update(10)
+        self.assertIn("::warning::Last Known Good: https://feeds/a", output)
+        self.assertIn("1500 -> 2500", output)
+        self.assertNotIn(b"new1.example", self.outputs()[0])
+        self.update(86400, ok=False)
+        output = self.update(86400, MAX_FEED_GROWTH_PERCENT="100")
+        self.assertIn("::warning::blocklist tăng", output)
+        self.assertIn(b"new1.example", self.outputs()[0])
+
+    def test_small_feeds_may_grow_freely(self):
+        self.update()
+        self.feed("b", "".join(f"new{i}.example\n" for i in range(900)))
+        self.assertNotIn("Last Known Good: http", self.update(10))
+        self.assertIn(b"new1.example", self.outputs()[0])
+
+    def test_blocked_critical_domain_names_the_feed_and_changes_nothing(self):
+        self.update()
+        previous, cached = self.outputs(), self.cache.read_bytes()
+        self.feed("a", "ads.example\nvital.example\nother.example\n")
+        output = self.update(10, ok=False)
+        self.assertIn('www.vital.example bị chặn bởi rule "vital.example" từ https://feeds/a', output)
+        self.assertNotIn("https://feeds/b\n", output.split("::error::")[1])
+        self.assertEqual((self.outputs(), self.cache.read_bytes()), (previous, cached))
+        (self.rules / "custom_allowlists.txt").write_text("www.vital.example\n")
+        self.update(20)
+
+    def test_summary_shows_what_only_each_feed_blocks(self):
+        # x.shared.example is covered by the parent rule in b, so only
+        # ads.example is lost without a.
+        self.feed("a", "ads.example\nboth.example\nx.shared.example\n")
+        self.feed("b", "both.example\nshared.example\n")
+        self.update()
+        self.feed("b", "404")
+        summary = self.root / "summary.md"
+        self.update(10, GITHUB_STEP_SUMMARY=str(summary))
+        text = summary.read_text()
+        self.assertIn("| https://feeds/a | ✅ mới | 3 | 0.0% | 1 (33%) |", text)
+        self.assertIn("| https://feeds/b | ⚠️ bản dự phòng | 2 | – | 1 (50%) |", text)
+        self.feed("a", "404")
+        self.update(86400, ok=False, GITHUB_STEP_SUMMARY=str(summary))
+        self.assertIn("| https://feeds/b | ❌ lỗi | 0 |", summary.read_text())

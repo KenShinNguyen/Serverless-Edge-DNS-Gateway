@@ -11,6 +11,12 @@ on:
         description: 'Ngưỡng % giảm tối đa cho lần chạy này (để trống = 20)'
         required: false
         default: ''
+      # Một nguồn tăng vọt có thể đang chặn nhầm hàng loạt, nên bản cũ được
+      # giữ lại. Khi đã xem và thấy đúng, chạy tay một lần với ngưỡng cao hơn.
+      max_growth_percent:
+        description: 'Ngưỡng % tăng tối đa của mỗi nguồn cho lần chạy này (để trống = 50)'
+        required: false
+        default: ''
   push:
     # Bộ lọc `branches:` không nhận biểu thức nên không viết được "nhánh mặc
     # định" một cách động. Liệt kê cả hai tên để workflow chạy đúng cả trước
@@ -18,6 +24,7 @@ on:
     branches: [main, r2-production-gateway]
     paths:
       - config.env
+      - rules/critical_domains.txt
       - rules/custom_allowlists.txt
       - rules/sources/**
 
@@ -55,6 +62,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           LKG_MAX_AGE_HOURS: ${{ vars.LKG_MAX_AGE_HOURS }}
           MAX_BLOCKLIST_DROP_PERCENT: ${{ inputs.max_drop_percent || '20' }}
+          MAX_FEED_GROWTH_PERCENT: ${{ inputs.max_growth_percent || '50' }}
         run: |
           bash update_lists.sh
           scripts/commit_push.sh

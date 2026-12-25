@@ -18,7 +18,7 @@ branch=${GITHUB_REF_NAME:?Missing GITHUB_REF_NAME}
   exit 1
 }
 paths=(rules/blocklists.txt rules/allowlists.txt)
-build_inputs=(config.env update_lists.sh scripts/lib.sh scripts/check-rule-drop.mjs rules/custom_allowlists.txt rules/sources)
+build_inputs=(config.env update_lists.sh scripts/lib.sh scripts/check-rule-drop.mjs scripts/feed-report.mjs scripts/critical-domains.mjs rules/critical_domains.txt rules/custom_allowlists.txt rules/sources)
 base=$(git rev-parse HEAD)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
