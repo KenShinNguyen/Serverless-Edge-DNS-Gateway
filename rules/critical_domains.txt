@@ -1,0 +1,91 @@
+# Domain không bao giờ được bị chặn. Nếu một nguồn chặn domain ở đây (hoặc
+# domain cha của nó), lần cập nhật dừng lại và danh sách đang chạy được giữ
+# nguyên. Muốn mở một domain bị nguồn chặn nhầm: thêm nó vào
+# custom_allowlists.txt. Danh sách này chỉ để kiểm tra, không tự mở domain.
+
+# DNS, hạ tầng web, chứng chỉ
+cloudflare-dns.com
+one.one.one.one
+dns.google
+dns.nextdns.io
+cloudflare.com
+workers.dev
+pages.dev
+github.com
+raw.githubusercontent.com
+cdn.jsdelivr.net
+letsencrypt.org
+ocsp.digicert.com
+example.com
+
+# Google, Android
+google.com
+www.google.com
+accounts.google.com
+www.googleapis.com
+www.gstatic.com
+connectivitycheck.gstatic.com
+play.google.com
+mail.google.com
+www.youtube.com
+
+# Apple
+apple.com
+www.apple.com
+captive.apple.com
+gateway.icloud.com
+icloud.com
+appleid.apple.com
+idmsa.apple.com
+ocsp.apple.com
+time.apple.com
+swscan.apple.com
+itunes.apple.com
+api.push.apple.com
+
+# Microsoft
+microsoft.com
+www.microsoft.com
+login.microsoftonline.com
+login.live.com
+outlook.office365.com
+update.microsoft.com
+www.msftconnecttest.com
+
+# Liên lạc, thanh toán quốc tế
+facebook.com
+web.whatsapp.com
+telegram.org
+paypal.com
+visa.com
+mastercard.com
+
+# Việt Nam: liên lạc, ví điện tử, thanh toán
+zalo.me
+chat.zalo.me
+momo.vn
+zalopay.vn
+vnpay.vn
+napas.com.vn
+
+# Việt Nam: ngân hàng
+vietcombank.com.vn
+bidv.com.vn
+vietinbank.vn
+agribank.com.vn
+techcombank.com
+mbbank.com.vn
+acb.com.vn
+vpbank.com.vn
+tpb.vn
+sacombank.com.vn
+vib.com.vn
+hdbank.com.vn
+shb.com.vn
+
+# Việt Nam: dịch vụ công
+dichvucong.gov.vn
+vneid.gov.vn
+gdt.gov.vn
+thuedientu.gdt.gov.vn
+baohiemxahoi.gov.vn

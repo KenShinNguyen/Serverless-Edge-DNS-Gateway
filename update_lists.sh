@@ -19,13 +19,17 @@ BLOCK_TMP=$(mktemp)
 ALLOW_TMP=$(mktemp)
 STATS_FILE=$(mktemp)
 FEED_STAGE=$(mktemp -d "$DOWNLOAD_CACHE/.pending.XXXXXXXX")
+FEED_REPORT=$(mktemp -d)
 MAX_BLOCKLIST_DROP_PERCENT=${MAX_BLOCKLIST_DROP_PERCENT:-20}
+MAX_FEED_GROWTH_PERCENT=${MAX_FEED_GROWTH_PERCENT:-50}
+# Nguồn nhỏ dao động mạnh theo tỷ lệ. Dưới mức này thì không coi là tăng đột biến.
+MIN_FEED_GROWTH=1000
 BANKS_TMP=$(mktemp)
 ALLOW_CANDIDATE=$(mktemp "$DIR/.allowlists.XXXXXX")
 BLOCK_CANDIDATE=$(mktemp "$DIR/.blocklists.XXXXXX")
 
 # Cleanup khi script exit (không gọi exit trong trap)
-trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$BLOCK_CANDIDATE" "$BANKS_TMP" "$ALLOW_CANDIDATE"; rm -rf "$FEED_STAGE"' EXIT
+trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$BLOCK_CANDIDATE" "$BANKS_TMP" "$ALLOW_CANDIDATE"; rm -rf "$FEED_STAGE" "$FEED_REPORT"' EXIT
 
 # ============================================================================
 # Download list từ một URL với retries
@@ -33,6 +37,7 @@ trap 'rm -f "$BLOCK_TMP" "$BLOCK_TMP.sorted" "$ALLOW_TMP" "$STATS_FILE" "$BLOCK_
 # Only promote staged entries after both generated lists pass their guards.
 [[ "$LKG_MAX_AGE_HOURS" =~ ^(0|[1-9][0-9]{0,3})$ ]] || { echo "Invalid LKG_MAX_AGE_HOURS" >&2; exit 1; }
 [[ "$MAX_BLOCKLIST_DROP_PERCENT" =~ ^([0-9]+)([.][0-9]+)?$ ]] || { echo "Invalid max_drop_percent" >&2; exit 1; }
+[[ "$MAX_FEED_GROWTH_PERCENT" =~ ^([0-9]+)([.][0-9]+)?$ ]] || { echo "Invalid max_growth_percent" >&2; exit 1; }
 
 download_list() {
   local url="$1" output="$2" cached="$3"
@@ -121,8 +126,10 @@ TOTAL_BLOCK_URLS=${#BLOCK_URLS[@]}
 MIN_DOMAINS=${MIN_DOMAINS:-50000}
 
 # Tải từng URL riêng biệt (stream, không lưu lớn vào biến)
+feed_index=0
 for url in "${BLOCK_URLS[@]}"; do
   echo "⏳ Fetching: $url"
+  feed_index=$((feed_index + 1))
 
   key="block-$(feed_key "$url")"
   cached="$DOWNLOAD_CACHE/$key"
@@ -141,15 +148,18 @@ for url in "${BLOCK_URLS[@]}"; do
 
   # A valid HTTP 304 confirms the cached bytes again. A fallback never does.
   domain_count=0
+  feed_status=fresh
   if download_list "$url" "$candidate" "$prior"; then
     extract_block_domains < "$candidate" > "$FEED_STAGE/domains"
     domain_count=$(wc -l < "$FEED_STAGE/domains")
-    reason="invalid or reduced feed ($previous_count -> $domain_count)"
+    reason="invalid, reduced or suddenly larger feed ($previous_count -> $domain_count)"
   else
     reason=$DOWNLOAD_ERROR
   fi
   if (( domain_count > 0 )) && awk -v old="$previous_count" -v new="$domain_count" \
-      -v drop="$MAX_BLOCKLIST_DROP_PERCENT" 'BEGIN { exit (new * 100 < old * (100 - drop)) }'; then
+      -v drop="$MAX_BLOCKLIST_DROP_PERCENT" -v growth="$MAX_FEED_GROWTH_PERCENT" -v min="$MIN_FEED_GROWTH" \
+      'BEGIN { exit (new * 100 < old * (100 - drop) ||
+                     (old > 0 && new - old >= min && new * 100 > old * (100 + growth))) }'; then
     digest=$(sha256sum < "$candidate" | cut -d ' ' -f 1)
     printf '%s %s %s\n' "$(date +%s)" "$digest" "$domain_count" > "$candidate.meta"
     echo "   ✅ Success: $domain_count domains" | tee -a "$STATS_FILE"
@@ -160,6 +170,7 @@ for url in "${BLOCK_URLS[@]}"; do
     if [[ -z "$prior" ]] || (( age < 0 || age >= LKG_MAX_AGE_HOURS * 3600 )); then
       echo "   ❌ $url: $reason, no usable last known good feed" | tee -a "$STATS_FILE"
       BLOCK_FAILED_COUNT=$((BLOCK_FAILED_COUNT + 1))
+      printf '%s\tfailed\t%s\n' "$url" "$previous_count" >> "$FEED_REPORT/feeds.tsv"
       continue
     fi
     extract_block_domains < "$prior" > "$FEED_STAGE/domains"
@@ -169,9 +180,12 @@ for url in "${BLOCK_URLS[@]}"; do
       exit 1
     fi
     echo "::warning::Last Known Good: $url ($reason, age=${age}s, $domain_count domains)"
+    feed_status=cached
     BLOCK_FALLBACK_COUNT=$((BLOCK_FALLBACK_COUNT + 1))
   fi
   cat "$FEED_STAGE/domains" >> "$BLOCK_TMP"
+  mv "$FEED_STAGE/domains" "$FEED_REPORT/$feed_index.domains"
+  printf '%s\t%s\t%s\n' "$url" "$feed_status" "$previous_count" >> "$FEED_REPORT/feeds.tsv"
   TOTAL_BLOCK_DOMAINS=$((TOTAL_BLOCK_DOMAINS + domain_count))
 done
 
@@ -186,6 +200,9 @@ echo "Last Known Good: $BLOCK_FALLBACK_COUNT URLs"
 echo "❌ Failed:  $BLOCK_FAILED_COUNT URLs"
 echo "📈 Total domains extracted: $TOTAL_BLOCK_DOMAINS"
 echo "─────────────────────────────────────────"
+
+# Dừng tại đây nếu một nguồn chặn domain quan trọng: chưa file nào bị thay.
+node scripts/feed-report.mjs "$FEED_REPORT" "$ALLOW_TMP"
 
 if (( BLOCK_FAILED_COUNT > 0 || BLOCK_SUCCESS_COUNT == 0 )); then
   echo ""

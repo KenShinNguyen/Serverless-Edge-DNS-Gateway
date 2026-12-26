@@ -63,12 +63,16 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | :--- | :--- | :--- |
 | [rules/sources/*.txt](rules/sources) | You | Source URLs, grouped. Which groups feed the edge, Gateway and allowlist is set in [config.env](config.env). |
 | [rules/custom_allowlists.txt](rules/custom_allowlists.txt) | You | Your own allowlist. Edit this to unblock permanently. |
+| [rules/critical_domains.txt](rules/critical_domains.txt) | You | Domains that must never be blocked (banks, public services, Apple, Microsoft, Google…). It is only a check and does not unblock anything. |
 | `rules/blocklists.txt`, `rules/allowlists.txt` | Workflow | Generated — do not edit. Allowlist = your list + AdGuard's banks list; allowlisted domains are removed from the blocklist. |
 | `rules/private_tlds.txt`, `rules/redirect_rules.txt`, `rules/mullvad_upstream.txt` | You | Keep in sync with [src/bundled-rules.ts](src/bundled-rules.ts) — the Worker uses the bundled copy. |
 
-[update_lists.sh](update_lists.sh) keeps a last known good copy per block feed URL in `.cache/feeds`. On download failure, zero extracted domains or a drop above 20%, the workflow warns and reuses a SHA-256 checked copy **under 24 hours old**. Other feeds can still update. HTTP 304 renews the verification timestamp. Fallback use never renews it.
+[update_lists.sh](update_lists.sh) keeps a last known good copy per block feed URL in `.cache/feeds`. On download failure, zero extracted domains, a drop above 20% or growth above 50% (of at least 1,000 domains), the workflow warns and reuses a SHA-256 checked copy **under 24 hours old**. Other feeds can still update. HTTP 304 renews the verification timestamp. Fallback use never renews it.
 
 - Set the GitHub Actions variable `LKG_MAX_AGE_HOURS` in whole hours, or use `0` to disable fallback. The manual `max_drop_percent` applies to each feed and the combined list.
+- A feed that suddenly grows stays on its old copy for up to 24 hours, then the workflow fails. If you have checked the feed and it is right, run once by hand with a higher `max_growth_percent`. Growth of the combined list above 10% only raises a warning.
+- If a feed blocks a domain in `rules/critical_domains.txt`, the update stops, the live list stays as it is, and the error names the rule and the feed. If the feed is wrong, add the domain to `rules/custom_allowlists.txt`.
+- The summary page of each Update DNS Blocklists run has a table per feed: status, domain count, change, and the domains only that feed blocks (they would be unblocked without it).
 - Updates stop if a required fallback is missing, corrupt or expired, all block feeds fail, or an allowlist download fails. A first run or cache eviction requires all sources to succeed.
 - The combined list must still meet the 50,000 domain minimum (`MIN_DOMAINS`), drop limit and 25 MiB size cap. GitHub Actions saves the cache only on job success. The age on `/health` covers the combined snapshot. See Update DNS Blocklists warnings for individual fallback ages.
 

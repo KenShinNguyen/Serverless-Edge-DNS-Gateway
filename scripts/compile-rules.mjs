@@ -11,6 +11,7 @@ import {
   OFFSET_MASK,
   validateEdnsV1Buffer,
 } from "../src/rules-binary-format.ts";
+import { findBlockedCritical, readCriticalDomains } from "./critical-domains.mjs";
 import { buildShardFile, verifyShardFile } from "./shard-file.mjs";
 
 const ROOT = resolve(process.cwd());
@@ -18,13 +19,6 @@ const OUT_DIR = resolve(process.env.RULES_OUT_DIR || "dist/rules");
 const BLOCK_FILE = resolve(process.env.BLOCKLIST_FILE || "rules/blocklists.txt");
 const ALLOW_FILE = resolve(process.env.ALLOWLIST_FILE || "rules/allowlists.txt");
 const MIN_RULES = Number(process.env.MIN_RULES || 1000);
-const CRITICAL = [
-  "cloudflare-dns.com",
-  "dns.google",
-  "github.com",
-  "google.com",
-  "example.com",
-];
 
 function normalizeDomain(raw) {
   let value = raw.trim().toLowerCase();
@@ -86,17 +80,6 @@ function buildBinary(effective) {
   return { buffer, rules, poolBytes };
 }
 
-function evaluateForCanary(domain, effective) {
-  let candidate = domain;
-  while (true) {
-    const action = effective.get(candidate);
-    if (action) return action;
-    const dot = candidate.indexOf(".");
-    if (dot < 0) return "PASS";
-    candidate = candidate.slice(dot + 1);
-  }
-}
-
 // Hash của chính file nguồn, lấy từ dòng header "# sorted-ascii-v1 <n> <sha>"
 // do update_lists.sh sinh ra.
 //
@@ -127,9 +110,11 @@ async function main() {
     throw new Error(`Canary failed: only ${effective.size} effective rules; minimum is ${MIN_RULES}`);
   }
 
-  const blockedCritical = CRITICAL.filter((domain) => evaluateForCanary(domain, effective) === "BLOCK");
+  const critical = readCriticalDomains();
+  const blockedCritical = findBlockedCritical(critical, (rule) => allow.has(rule), (rule) => block.has(rule));
   if (blockedCritical.length) {
-    throw new Error(`Canary failed: critical domains would be BLOCKED: ${blockedCritical.join(", ")}`);
+    const list = blockedCritical.map(({ domain, rule }) => `${domain} (rule ${rule})`).join(", ");
+    throw new Error(`Canary failed: critical domains would be BLOCKED: ${list}`);
   }
 
   const { buffer, rules, poolBytes } = buildBinary(effective);
@@ -165,7 +150,7 @@ async function main() {
       blocklist: BLOCK_FILE.replace(ROOT + "/", ""),
       allowlist: ALLOW_FILE.replace(ROOT + "/", ""),
     },
-    canary: { status: "pass", critical: CRITICAL },
+    canary: { status: "pass", critical },
     generatedAt: new Date().toISOString(),
   };
 
