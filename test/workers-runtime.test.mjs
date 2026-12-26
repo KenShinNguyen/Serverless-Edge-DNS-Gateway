@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { GEO_BYPASS_DOMAINS } from '../src/bundled-rules.ts';
+import { GEO_BYPASS_DOMAINS, PRIVATE_TLD_ENTRIES, REDIRECT_RULE_ENTRIES } from '../src/bundled-rules.ts';
 import assert from 'node:assert/strict';
 import { query, response, record, rcodeOf } from './helpers.mjs';
 
@@ -23,10 +23,10 @@ async function call(worker, path, { method = 'POST', body, env = {} } = {}) {
 
 test('Worker bundles private-TLD, redirect and geo-bypass rules without fetching /rules assets', async () => {
   const worker = await loadWorker();
-  const counts = worker.__internals.getBundledRuleCounts();
-  assert.equal(counts.privateTld, 3);
-  assert.equal(counts.redirect, 16);
-  assert.equal(counts.geoBypass, GEO_BYPASS_DOMAINS.length);
+  assert.equal(new Set(PRIVATE_TLD_ENTRIES).size, 3);
+  assert.equal(new Map(REDIRECT_RULE_ENTRIES).size, 16);
+  // /debug reports these list lengths, so a duplicate would overstate them.
+  assert.equal(new Set(GEO_BYPASS_DOMAINS).size, GEO_BYPASS_DOMAINS.length);
 
   const requested = [];
   globalThis.fetch = async (input) => {

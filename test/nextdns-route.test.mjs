@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { isNextDnsLocation } from '../src/config.ts';
 import { query, response, record, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
 
 let instance = 0;
@@ -105,10 +106,9 @@ test('the local blocklist still wins over the NextDNS route', async () => {
 });
 
 test('only an https nextdns.io URL is accepted', async () => {
-  const { __internals: __test } = await import(`../src/index.ts?nextdns=${instance++}`);
-  assert.equal(__test.isNextDnsLocation('https://dns.nextdns.io/abc123'), true);
-  assert.equal(__test.isNextDnsLocation('https://doh3.dns.nextdns.io/abc123'), true);
-  assert.equal(__test.isNextDnsLocation('http://dns.nextdns.io/abc123'), false);
-  assert.equal(__test.isNextDnsLocation('https://evil.example/nextdns.io'), false);
-  assert.equal(__test.isNextDnsLocation('https://nextdns.io.evil.example/x'), false);
+  assert.equal(isNextDnsLocation('https://dns.nextdns.io/abc123'), true);
+  assert.equal(isNextDnsLocation('https://doh3.dns.nextdns.io/abc123'), true);
+  assert.equal(isNextDnsLocation('http://dns.nextdns.io/abc123'), false);
+  assert.equal(isNextDnsLocation('https://evil.example/nextdns.io'), false);
+  assert.equal(isNextDnsLocation('https://nextdns.io.evil.example/x'), false);
 });

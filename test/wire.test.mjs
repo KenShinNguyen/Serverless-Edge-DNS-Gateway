@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { __internals as w } from '../src/index.ts';
+import * as w from '../src/dns-wire.ts';
 import { query, response, record, opt, encodeName, u16, u32, counts, rcodeOf } from './helpers.mjs';
 
 test('skipName walks a plain name and stops after the root label', () => {

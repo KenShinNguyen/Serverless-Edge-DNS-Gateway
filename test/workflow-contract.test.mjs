@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
 
@@ -147,16 +147,21 @@ test("workflow contract: publishing is gated on the default branch, not a hardco
 //
 // 'manual' giữ nguyên bảo đảm "không đi theo redirect": response 3xx được trả
 // về và bị `!res.ok` loại bỏ.
-const workerSource = await readFile(resolve(root, "src/index.ts"), "utf8");
-
-test("runtime contract: fetch never uses redirect 'error', which the Workers runtime rejects", () => {
-  for (const [label, source] of [["src/index.ts", workerSource]]) {
+const workerSources = await Promise.all(
+  (await readdir(resolve(root, "src"))).filter((name) => name.endsWith(".ts")).map(async (name) => {
+    const source = await readFile(resolve(root, "src", name), "utf8");
     // Bỏ comment trước khi so: chính đoạn chú thích giải thích lỗi này có chứa
     // chuỗi redirect: 'error', và nó không phải mã chạy.
-    const code = source.split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join("\n");
+    return [`src/${name}`, source.split(/\r?\n/).filter((line) => !/^\s*\/\//.test(line)).join("\n")];
+  })
+);
+
+test("runtime contract: fetch never uses redirect 'error', which the Workers runtime rejects", () => {
+  for (const [label, code] of workerSources) {
     assert.doesNotMatch(code, /redirect:\s*[^,\n]*'error'/, `${label} must not use redirect: 'error'`);
-    assert.match(code, /redirect:\s*gatewayOnly\s*\?\s*'manual'\s*:\s*'follow'/, label);
   }
+  const resolver = workerSources.find(([label]) => label === "src/resolver.ts")[1];
+  assert.match(resolver, /redirect:\s*gatewayOnly\s*\?\s*'manual'\s*:\s*'follow'/);
 });
 
 // _routes.json quyết định request nào vào Worker và request nào trả về asset

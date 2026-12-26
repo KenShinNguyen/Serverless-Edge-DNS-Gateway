@@ -168,7 +168,7 @@ export function parseShardIndex(input: ArrayBuffer | ArrayBufferView): ShardInde
   if (view.getUint16(4, true) !== SHARD_VERSION || view.getUint16(6, true) !== SHARD_COUNT) {
     throw new Error("Unsupported shard index version");
   }
-  const shards = [];
+  const shards: Array<{ offset: number; length: number; sha256: string }> = [];
   let expectedOffset = SHARD_INDEX_BYTES;
   for (let i = 0; i < SHARD_COUNT; i++) {
     const at = 16 + i * SHARD_ENTRY_BYTES;

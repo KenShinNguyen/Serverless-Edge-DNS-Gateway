@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { __internals as w } from '../src/index.ts';
+import * as wire from '../src/dns-wire.ts';
+import * as rewrite from '../src/dns-rewrite.ts';
 import { query, response, record, encodeName, counts, rcodeOf } from './helpers.mjs';
+
+const w = { ...wire, ...rewrite };
 
 test('encodeDomainName round-trips through decodeName', () => {
   const wire = w.encodeDomainName('cdn.example.net');
