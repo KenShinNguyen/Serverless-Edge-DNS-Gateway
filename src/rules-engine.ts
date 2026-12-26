@@ -120,6 +120,10 @@ interface SnapshotState {
   previous: SnapshotState | null;
 }
 
+// The part of ExecutionContext this module needs. Each request passes its own
+// object: the manager tells load owners apart by identity.
+export type WaitUntil = Pick<ExecutionContext, "waitUntil">;
+
 interface ShardedRules {
   key: string;
   indexSha256: string;
@@ -168,7 +172,7 @@ export class RuleSnapshotManager {
   // sở hữu lần nạp mới await nó; request khác chờ bằng timer của chính mình.
   // Nếu request sở hữu bị huỷ giữa chừng, promise có thể không bao giờ settle,
   // nên quá IN_FLIGHT_STALE_MS thì coi như đã chết và nạp lại.
-  private inFlightOwner: ExecutionContext | null = null;
+  private inFlightOwner: WaitUntil | null = null;
   private inFlightStartedAt = 0;
   private loadGeneration = 0;
   private lastError: string | null = null;
@@ -176,7 +180,7 @@ export class RuleSnapshotManager {
   public async evaluate(
     qname: string,
     bucket: R2Bucket | undefined,
-    ctx: ExecutionContext
+    ctx: WaitUntil
   ): Promise<RuleDecision> {
     if (!bucket) {
       if (!this.active) this.lastError = "R2 bucket binding unavailable";
@@ -204,7 +208,7 @@ export class RuleSnapshotManager {
   private async lookup(
     qname: string,
     bucket: R2Bucket | undefined,
-    ctx: ExecutionContext,
+    ctx: WaitUntil,
     deadline: number
   ): Promise<RuleDecision> {
     const state = this.active;
@@ -233,7 +237,7 @@ export class RuleSnapshotManager {
     rules: ShardedRules,
     shard: number,
     bucket: R2Bucket,
-    ctx: ExecutionContext
+    ctx: WaitUntil
   ): Promise<void> {
     const { offset, length, sha256 } = rules.index.shards[shard];
     try {
@@ -279,8 +283,8 @@ export class RuleSnapshotManager {
   }
 
   // Chỉ request sở hữu lần nạp mới được giữ nó chạy tiếp sau khi trả lời.
-  private async waitForOwnLoad(load: Promise<void>, ctx: ExecutionContext, deadline: number): Promise<void> {
-    let timer: ReturnType<typeof setTimeout>;
+  private async waitForOwnLoad(load: Promise<void>, ctx: WaitUntil, deadline: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), Math.max(0, deadline - Date.now()));
     });
@@ -301,7 +305,7 @@ export class RuleSnapshotManager {
     }
   }
 
-  private triggerReload(bucket: R2Bucket, ctx: ExecutionContext): Promise<void> {
+  private triggerReload(bucket: R2Bucket, ctx: WaitUntil): Promise<void> {
     const load: Promise<void> = this.reloadInternal(bucket, ++this.loadGeneration, ctx).finally(() => {
       if (this.inFlight === load) {
         this.inFlight = null;
@@ -314,7 +318,7 @@ export class RuleSnapshotManager {
     return load;
   }
 
-  private async reloadInternal(bucket: R2Bucket, generation: number, ctx: ExecutionContext): Promise<void> {
+  private async reloadInternal(bucket: R2Bucket, generation: number, ctx: WaitUntil): Promise<void> {
     try {
       const manifestObj = await bucket.get("compiled/latest.json");
       // A replacement load owns the state even if this request eventually finishes.
@@ -326,6 +330,7 @@ export class RuleSnapshotManager {
       }
 
       const manifest = (await manifestObj.json()) as Partial<RuleManifest>;
+      const { rules } = manifest;
       if (generation !== this.loadGeneration) return;
       if (
         !manifest ||
@@ -335,8 +340,9 @@ export class RuleSnapshotManager {
         typeof manifest.sha256 !== "string" ||
         !SHA256_HEX_RE.test(manifest.sha256) ||
         manifest.key !== `compiled/rules-${manifest.sha256}.bin` ||
-        !Number.isSafeInteger(manifest.rules) ||
-        (manifest.rules ?? -1) < 0 ||
+        typeof rules !== "number" ||
+        !Number.isSafeInteger(rules) ||
+        rules < 0 ||
         (manifest.shardIndexSha256 != null && !SHA256_HEX_RE.test(manifest.shardIndexSha256))
       ) {
         throw new Error("Invalid latest.json schema");
@@ -349,9 +355,9 @@ export class RuleSnapshotManager {
       if (this.active && this.active.sha256 === manifest.sha256 &&
           (this.active.rules instanceof ZeroCopyRuleTable || !indexSha256 ||
             this.active.rules.indexSha256 === indexSha256)) {
-        if (this.active.ruleCount !== manifest.rules) {
+        if (this.active.ruleCount !== rules) {
           throw new Error(
-            `Rule count mismatch: manifest=${manifest.rules}, active=${this.active.ruleCount}`
+            `Rule count mismatch: manifest=${rules}, active=${this.active.ruleCount}`
           );
         }
         // Binary không đổi nhưng manifest có thể đã được publish lại với
@@ -370,10 +376,10 @@ export class RuleSnapshotManager {
       }
 
       const nextRules = indexSha256
-        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, manifest.rules, ctx)
+        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, rules, ctx)
         : await this.loadVerified(
           bucket, manifest.key, `rules-${manifest.sha256}`, manifest.sha256, undefined, ctx,
-          (buffer) => buildTable(buffer, manifest.rules)
+          (buffer) => buildTable(buffer, rules)
         );
       if (generation !== this.loadGeneration) return;
       this.active = {
@@ -382,7 +388,7 @@ export class RuleSnapshotManager {
         sourceSha256: validSourceSha(manifest.sourceSha256),
         generatedAtMs,
         checkedAtMs: Date.now(),
-        ruleCount: manifest.rules,
+        ruleCount: rules,
         rules: nextRules,
         // One generation is enough; a longer chain would only hold memory.
         previous: this.active && { ...this.active, previous: null },
@@ -416,7 +422,7 @@ export class RuleSnapshotManager {
     cacheName: string,
     sha256: string,
     range: { offset: number; length: number } | undefined,
-    ctx: ExecutionContext,
+    ctx: WaitUntil,
     parse: (buffer: ArrayBuffer) => T
   ): Promise<T> {
     const cacheKey = new Request(`https://r2-rules.internal/compiled/${cacheName}.bin`);
@@ -480,7 +486,7 @@ export class RuleSnapshotManager {
     sha256: string,
     indexSha256: string,
     expectedRules: number,
-    ctx: ExecutionContext
+    ctx: WaitUntil
   ): Promise<ShardedRules> {
     const key = `compiled/shards-${sha256}.bin`;
     const index = await this.loadVerified(

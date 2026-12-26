@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { query, response, record, rcodeOf, makeRulesBucket, answerTo } from './helpers.mjs';
+import { DNS_DEADLINE_MS, UPSTREAM_TIMEOUT } from '../src/config.ts';
+import { invalidDnsResponse } from '../src/dns-wire.ts';
 import { RuleSnapshotManager } from '../src/rules-engine.ts';
 
 let instance = 0;
@@ -134,19 +136,18 @@ test('an upstream answer with the wrong ID or question falls over to the next up
   assert.deepEqual(hosts, ['cloudflare-dns.com', 'dns.quad9.net']);
 });
 
-test('invalidDnsResponse accepts a matching answer regardless of 0x20 case', async () => {
-  const { __internals: w } = await loadModule();
+test('invalidDnsResponse accepts a matching answer regardless of 0x20 case', () => {
   const q = query({ questions: [{ name: 'Example.COM', type: 1 }] });
   const r = response({ questions: [{ name: 'example.com', type: 1 }] });
-  assert.equal(w.invalidDnsResponse(q, r), null);
-  assert.equal(w.invalidDnsResponse(q, response({ flags: 0x0100 })), 'not a response');
-  assert.equal(w.invalidDnsResponse(q, response({ id: 1 })), 'transaction ID mismatch');
-  assert.equal(w.invalidDnsResponse(q, new Uint8Array(4).buffer), 'too short');
+  assert.equal(invalidDnsResponse(q, r), null);
+  assert.equal(invalidDnsResponse(q, response({ flags: 0x0100 })), 'not a response');
+  assert.equal(invalidDnsResponse(q, response({ id: 1 })), 'transaction ID mismatch');
+  assert.equal(invalidDnsResponse(q, new Uint8Array(4).buffer), 'too short');
 });
 
 test('the per-query deadline stops trying upstreams once the budget is spent', async t => {
-  const { default: worker, __internals: w } = await loadModule();
-  assert.ok(w.UPSTREAM_TIMEOUT * 3 > w.DNS_DEADLINE_MS, 'three sequential timeouts must not fit in the budget');
+  const { default: worker } = await loadModule();
+  assert.ok(UPSTREAM_TIMEOUT * 3 > DNS_DEADLINE_MS, 'three sequential timeouts must not fit in the budget');
   const realNow = Date.now;
   let now = realNow();
   t.after(() => { Date.now = realNow; });
@@ -154,7 +155,7 @@ test('the per-query deadline stops trying upstreams once the budget is spent', a
   const calls = [];
   globalThis.fetch = async (input) => {
     calls.push(typeof input === 'string' ? input : input.url);
-    now += w.UPSTREAM_TIMEOUT; // mỗi upstream "treo" hết thời gian của nó
+    now += UPSTREAM_TIMEOUT; // mỗi upstream "treo" hết thời gian của nó
     throw new Error('timeout');
   };
   const env = {

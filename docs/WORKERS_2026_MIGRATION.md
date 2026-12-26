@@ -5,11 +5,30 @@ This branch migrates the runtime from Cloudflare Pages Functions to a Cloudflare
 ## What changed
 
 - Added `wrangler.jsonc` with a Workers entrypoint and Static Assets binding.
-- Added `src/index.ts`, preserving the existing DNS wire-format implementation and routing behavior.
+- Added `src/index.ts`, preserving the existing DNS wire-format implementation and routing behavior. It has since been split; see [Source layout](#source-layout-v24).
 - Added `public/index.html` as the static asset entrypoint.
 - Added `package.json` for Wrangler/TypeScript tooling.
 - Added Worker environment controls for upstreams, DoH token, debug mode, query-type blocking and selective ECS.
 - Updated CI to Node 24 and current checkout/setup-node actions.
+
+## Source layout (v2.4)
+
+`src/` compiles with TypeScript `strict`.
+
+| File | Contents |
+| --- | --- |
+| `index.ts` | Entry point: routing and access tokens |
+| `config.ts` | Every variable the Worker reads (`Env`), its default, and the timeout/size limits |
+| `state.ts` | What one isolate remembers between requests |
+| `doh.ts` | `/dns-query`: request checks, local policy, response headers |
+| `resolver.ts` | Upstream requests: Gateway, circuit breaker, fail-open, ECS, geo-bypass |
+| `dns-wire.ts` | Reading and building DNS messages |
+| `dns-rewrite.ts` | EDNS Client Subnet and redirect rewriting |
+| `routes.ts` | `/health`, `/debug`, `/apple` |
+| `gateway-mode.ts`, `gateway-circuit.ts` | Gateway settings checks, token comparison, circuit breaker |
+| `rules-engine.ts`, `rules-binary-format.ts`, `bundled-rules.ts` | Rule snapshots from R2 and the lists bundled with the Worker |
+
+Mutable state belongs in `IsolateState`, which `index.ts` creates and passes on. The tests simulate a new isolate by importing `index.ts` again, and that does not reset variables in other modules.
 
 ## Security defaults
 
