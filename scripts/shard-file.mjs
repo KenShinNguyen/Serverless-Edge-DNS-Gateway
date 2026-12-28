@@ -15,6 +15,11 @@ const sha256 = (bytes) => createHash("sha256").update(bytes).digest();
 
 export function shardKey(sha) { return `compiled/shards-${sha}.bin`; }
 
+// Only the active snapshot needs this hint. Keep history and the shard file unchanged.
+export function encodeShardIndex(bytes) {
+  return Buffer.from(bytes.subarray(0, SHARD_INDEX_BYTES)).toString("base64");
+}
+
 /** `buildBinary` is the EDNS-v1 builder: Map<domain, action> → { buffer }. */
 export function buildShardFile(effective, buildBinary) {
   const parts = Array.from({ length: SHARD_COUNT }, () => new Map());

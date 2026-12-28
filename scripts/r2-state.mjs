@@ -7,7 +7,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
-import { shardKey, verifyShardFile } from "./shard-file.mjs";
+import { encodeShardIndex, shardKey, verifyShardFile } from "./shard-file.mjs";
 
 export const LATEST_KEY = "compiled/latest.json";
 export const REVOKED_LIMIT = 5;
@@ -125,8 +125,11 @@ export async function rollbackSnapshot(s3, bucket, { targetSha = "previous", rea
   const actualSha = createHash("sha256").update(validated.bytes).digest("hex");
   if (actualSha !== target.sha256) throw new Error(`Rollback target SHA mismatch: expected ${target.sha256}, got ${actualSha}`);
   if (validated.count !== target.rules) throw new Error(`Rollback target rule count mismatch: manifest=${target.rules}, binary=${validated.count}`);
+  let shardIndexBase64;
   if (target.shardIndexSha256) {
-    verifyShardFile(await getBytes(s3, bucket, shardKey(target.sha256)), { indexSha256: target.shardIndexSha256, rules: target.rules });
+    const shards = await getBytes(s3, bucket, shardKey(target.sha256));
+    verifyShardFile(shards, { indexSha256: target.shardIndexSha256, rules: target.rules });
+    shardIndexBase64 = encodeShardIndex(shards);
   }
   const statsHead = await head(s3, bucket, target.stats);
   if (!Number.isInteger(statsHead.ContentLength) || statsHead.ContentLength <= 0) throw new Error(`Rollback target stats missing/empty: ${target.stats}`);
@@ -134,6 +137,7 @@ export async function rollbackSnapshot(s3, bucket, { targetSha = "previous", rea
   const revoked = [...(current.revoked ?? []), { sha256: current.sha256, revokedAt: new Date().toISOString(), reason: reason.trim(), rolledBackTo: target.sha256, ...audit() }];
   const revokedEvicted = revoked.length > REVOKED_LIMIT ? revoked.shift() : null;
   const manifest = projectManifestFromHistory(history, revoked, new Date().toISOString());
+  if (shardIndexBase64) manifest.shardIndexBase64 = shardIndexBase64;
   assertManifestInvariants(manifest, retentionLimit);
   await putManifest(s3, bucket, manifest);
   const verified = await getManifest(s3, bucket);
@@ -154,6 +158,7 @@ export async function unrevokeSha(s3, bucket, sha, retentionLimit = 5) {
     return { status: "not_revoked", put: false, manifest: current };
   }
   const manifest = projectManifestFromHistory(current.history, revoked.filter((x) => x.sha256 !== sha), new Date().toISOString());
+  if (current.shardIndexBase64) manifest.shardIndexBase64 = current.shardIndexBase64;
   assertManifestInvariants(manifest, retentionLimit);
   await putManifest(s3, bucket, manifest);
   const verified = await getManifest(s3, bucket);

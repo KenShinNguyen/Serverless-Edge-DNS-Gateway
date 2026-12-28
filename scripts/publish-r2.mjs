@@ -12,7 +12,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
 import { assertManifestInvariants, projectManifestFromHistory, rollbackSnapshot, unrevokeSha } from "./r2-state.mjs";
-import { shardKey, verifyShardFile } from "./shard-file.mjs";
+import { encodeShardIndex, shardKey, verifyShardFile } from "./shard-file.mjs";
 
 const DEFAULT_BUCKET = "dns-compiled-rules";
 const LATEST_KEY = "compiled/latest.json";
@@ -386,6 +386,7 @@ async function main() {
   const shardBytes = await readFile(resolve(outDir, `shards-${actualSha}.bin`));
   verifyShardFile(shardBytes, { indexSha256: shardIndexSha256, rules: validated.count });
 
+  const shardIndexBase64 = encodeShardIndex(shardBytes);
   const newEntry = {
     sha256: actualSha,
     sourceSha256,
@@ -441,11 +442,12 @@ async function main() {
     // không xác định, vì một lý do không liên quan gì tới sức khoẻ hệ thống.
     // Binary đã được headObject xác nhận tồn tại, nên chỉ ghi lại latest.json.
     const newShards = (current.shardIndexSha256 ?? null) !== shardIndexSha256;
-    if (newShards || (current.sourceSha256 ?? null) !== sourceSha256) {
+    if (newShards || current.shardIndexBase64 !== shardIndexBase64 || current.sourceSha256 !== sourceSha256) {
       if (newShards) await putShardFile(s3, bucket, actualSha, shardBytes);
       const history = current.history.map((entry, index) =>
         index === 0 ? { ...entry, sourceSha256, shardIndexSha256 } : entry);
       const patched = projectManifestFromHistory(history, current.revoked ?? [], new Date().toISOString());
+      patched.shardIndexBase64 = shardIndexBase64;
       assertManifestInvariants(patched, retentionLimit);
       await putObject(s3, bucket, LATEST_KEY, Buffer.from(JSON.stringify(patched, null, 2) + "\n"), "application/json");
       console.log(JSON.stringify({
@@ -498,6 +500,7 @@ async function main() {
     current?.revoked ?? [],
     new Date().toISOString(),
   );
+  manifest.shardIndexBase64 = shardIndexBase64;
   assertManifestInvariants(manifest, retentionLimit);
   await putObject(s3, bucket, LATEST_KEY, Buffer.from(JSON.stringify(manifest, null, 2) + "\n"), "application/json");
 
@@ -505,7 +508,8 @@ async function main() {
     (await s3.send(new GetObjectCommand({ Bucket: bucket, Key: LATEST_KEY }))).Body
   ));
   assertManifestInvariants(published, retentionLimit);
-  if (published.sha256 !== newEntry.sha256 || published.history?.[0]?.sha256 !== newEntry.sha256) {
+  if (published.shardIndexBase64 !== shardIndexBase64 ||
+      published.sha256 !== newEntry.sha256 || published.history?.[0]?.sha256 !== newEntry.sha256) {
     throw new Error("latest.json verification failed after publish");
   }
 

@@ -15,7 +15,7 @@ A DNS-over-HTTPS (DoH) resolver on **Cloudflare Workers** (Free plan). It blocks
 *   **Per-domain NextDNS routing**: send YouTube/Reddit (or your own list) to a NextDNS profile.
 *   **Geo-bypass, private-TLD blocking, CNAME redirects, early query-type filtering** (`ANY`, `AAAA`, `PTR`, `HTTPS`).
 *   **Apple `.mobileconfig`** (iOS, macOS 26) and a static landing page.
-*   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies. A new isolate reads only a small index and the rule shard its query needs (about 130 KB), not the whole 9.8 MB file. If that shard cannot be read within the same 1 second, the fallback list covers the query.
+*   **Cold starts**: DNS requests wait up to 1 second for the first R2 snapshot. While it loads in the background, only the bundled fallback list applies to ad blocking at the edge. The configured upstream routing still applies. New snapshots include a copy of the shard index in `latest.json`. With empty caches, the first lookup reads the manifest and one shard (about 130 KB) in two R2 requests. Older snapshots with a separate index still work. If that shard cannot be read within the same 1 second, the fallback list covers the query.
 *   **TTL-based caching**: `Cache-Control` follows the smallest record TTL (RFC 8484 §5.1, SOA MINIMUM included for negative answers, capped at 1 hour) so clients reuse answers.
 
 ---
@@ -124,7 +124,7 @@ Gateway sync stops if the final domain count drops by more than 20% from the liv
 - `snapshot_age_seconds` measures time since the snapshot's `generatedAt`. `snapshot_overdue` becomes true at 24 hours. Both are null when age is unknown. Each run of `healthcheck.py` that checks Worker health warns in GitHub Actions if the snapshot is overdue or stale.
 - `last_reload_success` records the latest successful load or revalidation in UTC, even when the hash stays the same. `last_reload_error` is a safe error code that clears on recovery. Background refresh results may appear on the next request.
 - `rules_count` is the number of rules in the active snapshot. `rules_shards_loaded` is how many of its 64 shards this isolate holds, or `null` when it loaded the whole binary (snapshots published before v2.2).
-- `rules_cache` counts rule index, shard and binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. DNS queries served from memory do not increment these counters.
+- `rules_cache` counts rule index, shard and binary lookups per isolate. `hits` are validated cache reads, `misses` are absent entries, `read_errors` include invalid entries, and `write_errors` track failed writes. The Worker checks the embedded index against its SHA-256 digest and falls back to the separate index if needed. It reuses loaded shards with unchanged digests after a refresh. In-memory reads and embedded indexes skip the Cache API counters.
 - `gateway_circuits.primary` and `.fallback` show per-isolate state, failures, skipped attempts and retry delay in milliseconds. A disabled or unconfigured location reports `null`. A `closed` circuit accepts requests. An `open` circuit skips the location. In `half_open`, the next request probes it while other requests follow the configured fallback order. A failed probe restarts the cooldown. Without a usable Gateway or authorized fail-open profile, the Worker returns SERVFAIL immediately.
 - `gateway_fail_open_count` counts responses received from the fallback resolver after Gateway failure. This counter and the refresh history are local to the responding Worker isolate and reset on cold start.
 
@@ -138,7 +138,7 @@ npm run typecheck
 npm test               # node --test, no Cloudflare needed
 npm run test:integration  # compile rules, bundle and test the Worker with local R2 and a mock Gateway
 npm run compile-rules  # compile rules/*.txt into dist/rules/*.bin
-npm run benchmark-rules  # Linux: workerd CPU for loading rules into a new isolate, whole binary against shards (run compile-rules first). Compare the rows; they are not billed Workers CPU.
+npm run benchmark-rules  # Linux, after compile-rules. Compare local workerd CPU and wall time (p50/p95) for whole, sharded and inline index loads with a warm edge cache.
 npm run deploy:dry     # wrangler deploy --dry-run
 ```
 

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { RuleSnapshotManager, ZeroCopyRuleTable } from '../src/rules-engine.ts';
 import { SHARD_INDEX_BYTES, parseShardIndex, shardOf } from '../src/rules-binary-format.ts';
-import { buildShardFile, shardKey, verifyShardFile } from '../scripts/shard-file.mjs';
-import { projectManifestFromHistory, rollbackSnapshot } from '../scripts/r2-state.mjs';
+import { buildShardFile, encodeShardIndex, shardKey, verifyShardFile } from '../scripts/shard-file.mjs';
+import { projectManifestFromHistory, rollbackSnapshot, unrevokeSha } from '../scripts/r2-state.mjs';
 import { buildRetainedVersions, putShardFile, verifyAndHealHistory } from '../scripts/publish-r2.mjs';
 import { verifyR2State } from '../scripts/verify-r2-state.mjs';
 import { buildRuleBinary, query, rcodeOf } from './helpers.mjs';
@@ -89,6 +89,68 @@ test('a cold query reads the manifest, the index and one shard; the next one rea
   assert.equal(bucket.reads.length, 3);
   assert.equal(manager.getHealth().ruleCount, 2);
   assert.equal(manager.getHealth().shardsLoaded, 1);
+});
+
+test('inline index needs just a manifest and one range read, then no I/O', async () => {
+  const s = snapshot({ 'ads.example': 'BLOCK', 'ok.ads.example': 'ALLOW' });
+  const bucket = bucketOf(s);
+  bucket.latest.shardIndexBase64 = encodeShardIndex(s.shards);
+  const manager = new RuleSnapshotManager();
+  assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+  assert.equal(await manager.evaluate('ok.ads.example', bucket, context()), 'ALLOW');
+  assert.deepEqual(bucket.reads, ['manifest', 'shard']);
+});
+
+test('invalid or unrelated inline data falls back to the verified index range', async () => {
+  const s = snapshot({ 'ads.example': 'BLOCK' });
+  const wrong = encodeShardIndex(snapshot({ 'ads.example': 'ALLOW' }).shards);
+  for (const value of [123, 'short', '!'.repeat(wrong.length), wrong]) {
+    const bucket = bucketOf(s);
+    bucket.latest.shardIndexBase64 = value;
+    const manager = new RuleSnapshotManager();
+    assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+    assert.deepEqual(bucket.reads, ['manifest', 'index', 'shard']);
+  }
+  s.shards[20] ^= 1;
+  const manager = new RuleSnapshotManager();
+  assert.equal(await manager.evaluate('ads.example', bucketOf(s), context()), 'PASS');
+  assert.equal(manager.getHealth().active, false);
+});
+
+test('a verified inline index still requires matching rule counts and shard bytes', async () => {
+  const s = snapshot({ 'ads.example': 'BLOCK' });
+  s.entry.shardIndexBase64 = encodeShardIndex(s.shards);
+  const manager = new RuleSnapshotManager();
+  const bad = bucketOf(s);
+  bad.latest = { ...s.entry, rules: 2 };
+  assert.equal(await manager.evaluate('ads.example', bad, context()), 'PASS');
+  assert.match(manager.getHealth().error, /Rule count mismatch/);
+  s.shards.fill(0, SHARD_INDEX_BYTES);
+  const cold = new RuleSnapshotManager();
+  assert.equal(await cold.evaluate('ads.example', bucketOf(s), context()), 'UNAVAILABLE');
+  assert.match(cold.getHealth().error, /SHA-256 mismatch/);
+});
+
+test('refresh reuses an unchanged table even when an earlier shard moved its offset', async () => {
+  assert.ok(shardOf('earlier.test') < shardOf('ads.example'));
+  const old = snapshot({ 'ads.example': 'BLOCK' });
+  const fresh = snapshot({ 'ads.example': 'BLOCK', 'earlier.test': 'ALLOW' }, 'v2');
+  fresh.entry.shardIndexBase64 = encodeShardIndex(fresh.shards);
+  const bucket = bucketOf(old, fresh);
+  const manager = new RuleSnapshotManager();
+  assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+  bucket.latest = fresh.entry;
+  bucket.reads.length = 0;
+  manager.nextCheckAt = 0;
+  const ctx = context();
+  await manager.evaluate('ads.example', bucket, ctx);
+  await Promise.all(ctx.pending);
+  assert.equal(manager.getLoadedVersion(), 'v2');
+  assert.equal(manager.getHealth().shardsLoaded, 1);
+  assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+  assert.deepEqual(bucket.reads, ['manifest']);
+  assert.equal(await manager.evaluate('earlier.test', bucket, context()), 'ALLOW');
+  assert.deepEqual(bucket.reads, ['manifest', 'shard']);
 });
 
 test('a manifest without a shard index still loads the whole binary', async () => {
@@ -207,6 +269,11 @@ test('rollback checks the shard file, keeps its digest and prunes the one it lea
   await rollbackSnapshot(s3, 'b', { reason: 'test' });
   const latest = JSON.parse(s3.objects.get('compiled/latest.json'));
   assert.equal(latest.shardIndexSha256, good.entry.shardIndexSha256);
+  assert.equal(latest.shardIndexBase64, encodeShardIndex(good.shards));
+  assert.equal(latest.history[0].shardIndexBase64, undefined);
+  await verifyR2State(s3, 'b');
+  const restored = await unrevokeSha(s3, 'b', bad.entry.sha256);
+  assert.equal(restored.manifest.shardIndexBase64, latest.shardIndexBase64);
   assert.ok(s3.objects.has(shardKey(good.entry.sha256)));
   assert.ok(!s3.objects.has(shardKey(bad.entry.sha256)));
 
@@ -218,6 +285,10 @@ test('rollback checks the shard file, keeps its digest and prunes the one it lea
 test('R2 verification fails on a damaged or missing shard file', async () => {
   const ok = s3Of(snapshot({ 'ads.example': 'BLOCK' }));
   assert.equal((await verifyR2State(ok, 'b')).verified[0].sharded, true);
+  const manifest = JSON.parse(ok.objects.get('compiled/latest.json'));
+  manifest.shardIndexBase64 = encodeShardIndex(snapshot({ 'ads.example': 'ALLOW' }).shards);
+  ok.objects.set('compiled/latest.json', Buffer.from(JSON.stringify(manifest)));
+  await assert.rejects(verifyR2State(ok, 'b'), /Inline shard index/);
   const s = snapshot({ 'ads.example': 'BLOCK' });
   s.shards[s.shards.length - 1] ^= 1;
   await assert.rejects(verifyR2State(s3Of(s), 'b'), /SHA mismatch/);
