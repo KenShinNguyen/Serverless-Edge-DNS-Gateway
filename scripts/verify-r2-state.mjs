@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { validateEdnsV1Buffer } from "../src/rules-binary-format.ts";
 import { assertManifestInvariants, LATEST_KEY } from "./r2-state.mjs";
 import { resolveRetentionLimit } from "./publish-r2.mjs";
-import { shardKey, verifyShardFile } from "./shard-file.mjs";
+import { encodeShardIndex, shardKey, verifyShardFile } from "./shard-file.mjs";
 
 async function bodyString(body) {
   if (!body) return "";
@@ -58,7 +58,11 @@ export async function verifyAllHistoryStrict(s3, bucket, manifest, retentionLimi
     }
 
     if (entry.shardIndexSha256) {
-      verifyShardFile(await getBytes(s3, bucket, shardKey(entry.sha256)), {
+      const shards = await getBytes(s3, bucket, shardKey(entry.sha256));
+      if (index === 0 && manifest.shardIndexBase64 != null && manifest.shardIndexBase64 !== encodeShardIndex(shards)) {
+        throw new Error("Inline shard index does not match the active shard file");
+      }
+      verifyShardFile(shards, {
         indexSha256: entry.shardIndexSha256,
         rules: entry.rules,
       });

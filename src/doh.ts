@@ -133,7 +133,7 @@ async function applyDomainPolicy(
   // missing binding) the small bundled fallback list still blocks the
   // worst offenders.
   const decision = await state.rules.evaluate(domain, env.RULES_BUCKET, ctx);
-  const rulesMissing = !state.rules.getHealth().active || decision === 'UNAVAILABLE';
+  const rulesMissing = state.rules.getLoadedVersion() === null || decision === 'UNAVAILABLE';
   if (decision === 'BLOCK' || (rulesMissing && matchesSuffix(fallbackBlocklist, domain))) {
     return local(buildNxdomain(query), 'X-Blocked', domain);
   }

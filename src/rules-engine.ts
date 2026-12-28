@@ -102,6 +102,8 @@ export interface RuleManifest {
   // SHA-256 of the index of compiled/shards-<sha256>.bin. Absent on snapshots
   // published before sharding; those load the whole binary at `key`.
   shardIndexSha256?: string | null;
+  // Optional copy of the first SHARD_INDEX_BYTES of the active shard file.
+  shardIndexBase64?: string;
   key: string;
   rules: number;
   generatedAt: string;
@@ -376,7 +378,7 @@ export class RuleSnapshotManager {
       }
 
       const nextRules = indexSha256
-        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, rules, ctx)
+        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, rules, ctx, manifest.shardIndexBase64)
         : await this.loadVerified(
           bucket, manifest.key, `rules-${manifest.sha256}`, manifest.sha256, undefined, ctx,
           (buffer) => buildTable(buffer, rules)
@@ -486,18 +488,45 @@ export class RuleSnapshotManager {
     sha256: string,
     indexSha256: string,
     expectedRules: number,
-    ctx: WaitUntil
+    ctx: WaitUntil,
+    inline?: string
   ): Promise<ShardedRules> {
     const key = `compiled/shards-${sha256}.bin`;
-    const index = await this.loadVerified(
+    const index = (await verifiedInlineIndex(inline, indexSha256)) ?? await this.loadVerified(
       bucket, key, `shard-index-${indexSha256}`, indexSha256,
       { offset: 0, length: SHARD_INDEX_BYTES }, ctx, parseShardIndex
     );
     if (index.rules !== expectedRules) {
       throw new Error(`Rule count mismatch: manifest=${expectedRules}, shards=${index.rules}`);
     }
-    return { key, indexSha256, index, tables: new Map(), retryAt: new Map() };
+    // Offsets may move when a different shard changes. The digest covers just
+    // the table bytes, so identical loaded tables can survive a new snapshot.
+    const tables = new Map<number, ZeroCopyRuleTable>();
+    const old = this.active?.rules;
+    if (old && !(old instanceof ZeroCopyRuleTable)) {
+      for (const [id, table] of old.tables) {
+        if (old.index.shards[id].sha256 === index.shards[id].sha256) tables.set(id, table);
+      }
+    }
+    return { key, indexSha256, index, tables, retryAt: new Map() };
   }
+}
+
+// Treat a missing or damaged hint like a legacy manifest. Never use its offsets
+// or per-shard digests until the bytes match the published index digest.
+async function verifiedInlineIndex(encoded: unknown, expected: string): Promise<ShardIndex | undefined> {
+  if (typeof encoded !== "string" || encoded.length !== 4 * Math.ceil(SHARD_INDEX_BYTES / 3)) return;
+  let raw: string;
+  try {
+    raw = atob(encoded);
+  } catch {
+    return;
+  }
+  if (raw.length !== SHARD_INDEX_BYTES) return;
+  const bytes = new Uint8Array(SHARD_INDEX_BYTES);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i);
+  if (await sha256Hex(bytes.buffer) !== expected) return;
+  return parseShardIndex(bytes);
 }
 
 function errorMessage(error: unknown): string {

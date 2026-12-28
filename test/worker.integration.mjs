@@ -55,6 +55,9 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   assert.equal(status.rules_source, 'r2');
   assert.equal(status.rules_count, manifest.rules);
   assert.equal(status.rules_shards_loaded, 1);
+  // Only the shard should need a Cache API lookup on a fresh local binding.
+  assert.equal(status.rules_cache.misses, 1);
+  assert.equal(status.rules_cache.hits, 0);
   assert.equal(status.blocklist_sha256, manifest.sha256);
   assert.equal(status.source_sha256, manifest.sourceSha256);
 

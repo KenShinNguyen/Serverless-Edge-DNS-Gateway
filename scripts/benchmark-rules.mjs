@@ -8,6 +8,12 @@ import { stripTypeScriptTypes } from 'node:module';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
 const manifest = JSON.parse(readFileSync('dist/rules/latest.json', 'utf8'));
+if (!manifest.shardIndexBase64) throw new Error('Run npm run compile-rules before benchmarking');
+const variants = {
+  whole: { ...manifest, shardIndexSha256: null, shardIndexBase64: undefined },
+  sharded: { ...manifest, shardIndexBase64: undefined },
+  inline: manifest
+};
 const domains = readFileSync('rules/blocklists.txt', 'utf8').split('\n').filter(line => line && !line.startsWith('#'));
 const source = (name) => ({
   type: 'ESModule', path: name, contents: stripTypeScriptTypes(readFileSync('src/' + name, 'utf8'), { mode: 'transform' })
@@ -29,7 +35,7 @@ const mf = new Miniflare(await convertV4MiniflareOptions({
   workers: [{
     modules: [{ type: 'ESModule', path: 'main.js', contents: main }, source('rules-engine.ts'), source('rules-binary-format.ts')],
     compatibilityDate: '2026-11-20',
-    r2Buckets: ['whole', 'sharded']
+    r2Buckets: Object.keys(variants)
   }]
 }));
 
@@ -55,21 +61,34 @@ async function load(path, names) {
 }
 
 try {
-  for (const name of ['whole', 'sharded']) {
+  for (const [name, metadata] of Object.entries(variants)) {
     const bucket = await mf.getR2Bucket(name);
     await bucket.put(manifest.key, readFileSync('dist/rules/' + manifest.object));
     await bucket.put(`compiled/shards-${manifest.sha256}.bin`, readFileSync('dist/rules/' + manifest.shardObject));
-    await bucket.put('compiled/latest.json', JSON.stringify(
-      name === 'whole' ? { ...manifest, shardIndexSha256: null } : manifest
-    ));
+    await bucket.put('compiled/latest.json', JSON.stringify(metadata));
   }
   console.log({ rules: manifest.rules, node: process.version });
-  for (const [path, names, samples] of [['/noop', 1, 300], ['/whole', 1, 100], ['/sharded', 1, 300], ['/whole', 20, 100], ['/sharded', 20, 100]]) {
-    // Fill the cache first: production reads it on nearly every cold start.
-    for (let i = 0; i < (path === '/sharded' ? 200 : 10); i++) await load(path, names);
+  const cases = [
+    ['/noop', 1, 300], ['/whole', 1, 100], ['/sharded', 1, 300], ['/inline', 1, 300],
+    ['/whole', 20, 100], ['/sharded', 20, 100], ['/inline', 20, 100]
+  ];
+  for (const [path, names, samples] of cases) {
+    // Warm the edge cache, then replay identical names for every variant.
+    cursor = 0;
+    const warmups = path === '/sharded' || path === '/inline' ? Math.ceil(400 / names) : 10;
+    for (let i = 0; i < warmups; i++) await load(path, names);
+    cursor = 0;
+    const elapsed = [];
     const before = workerdCpu();
-    for (let i = 0; i < samples; i++) await load(path, names);
-    console.log(`${path} queries/isolate=${names} CPU ms/isolate=${((workerdCpu() - before) / samples).toFixed(2)}`);
+    for (let i = 0; i < samples; i++) {
+      const start = performance.now();
+      await load(path, names);
+      elapsed.push(performance.now() - start);
+    }
+    const cpu = (workerdCpu() - before) / samples;
+    elapsed.sort((a, b) => a - b);
+    const percentile = p => elapsed[Math.ceil(p * samples) - 1].toFixed(2);
+    console.log(`${path} queries/isolate=${names} CPU ms/isolate=${cpu.toFixed(2)} wall ms/isolate p50=${percentile(0.5)} p95=${percentile(0.95)}`);
   }
 } finally {
   await mf.dispose();

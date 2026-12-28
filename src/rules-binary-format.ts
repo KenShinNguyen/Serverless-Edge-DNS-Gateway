@@ -158,6 +158,9 @@ export function shardOf(domain: string): number {
   return ((hash ^ (hash >>> 16)) >>> 0) % SHARD_COUNT;
 }
 
+// Index parsing converts 2,048 digest bytes on each cold start.
+const HEX_BYTE = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 export function parseShardIndex(input: ArrayBuffer | ArrayBufferView): ShardIndex {
   const { buffer, byteOffset, byteLength, bytes } = normalizeBinaryInput(input);
   if (byteLength !== SHARD_INDEX_BYTES) {
@@ -177,7 +180,7 @@ export function parseShardIndex(input: ArrayBuffer | ArrayBufferView): ShardInde
     if (offset !== expectedOffset) throw new Error(`Shard ${i} is not contiguous`);
     expectedOffset += length;
     let sha256 = "";
-    for (let j = at + 8; j < at + SHARD_ENTRY_BYTES; j++) sha256 += bytes[j].toString(16).padStart(2, "0");
+    for (let j = at + 8; j < at + SHARD_ENTRY_BYTES; j++) sha256 += HEX_BYTE[bytes[j]];
     shards.push({ offset, length, sha256 });
   }
   return { rules: view.getUint32(8, true), shards };

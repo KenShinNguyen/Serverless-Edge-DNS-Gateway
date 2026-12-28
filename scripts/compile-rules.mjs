@@ -12,7 +12,7 @@ import {
   validateEdnsV1Buffer,
 } from "../src/rules-binary-format.ts";
 import { findBlockedCritical, readCriticalDomains } from "./critical-domains.mjs";
-import { buildShardFile, verifyShardFile } from "./shard-file.mjs";
+import { buildShardFile, encodeShardIndex, verifyShardFile } from "./shard-file.mjs";
 
 const ROOT = resolve(process.cwd());
 const OUT_DIR = resolve(process.env.RULES_OUT_DIR || "dist/rules");
@@ -163,6 +163,7 @@ async function main() {
     key: `compiled/${fileName}`,
     object: fileName,
     shardIndexSha256,
+    shardIndexBase64: encodeShardIndex(shards.bytes),
     shardObject,
     stats: `stats-${sha256}.json`,
     rules: rules.length,
