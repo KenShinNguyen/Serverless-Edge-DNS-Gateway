@@ -164,6 +164,14 @@ Dấu hiệu nhận biết: `openssl s_client` trả về chứng chỉ của m�
 
 **Kiểm tra hạn mức Gateway trước khi đồng bộ.** `EDGE_GROUPS` gồm ads-tracking, privacy và security. `GATEWAY_GROUPS` chỉ nhận threat-intel (HaGeZi TIF Mini, Phishing Army, ShadowWhisperer Malware và Stalkerware Indicators). Danh sách Gateway không làm tăng kích thước snapshot R2 của Worker. Script tính tối đa 300 danh sách × 1.000 mục và kiểm tra số danh sách còn trống khi chạy `apply`. Nếu tài khoản có hạn mức thấp hơn, đặt secret `CLOUDFLARE_LIST_ITEM_LIMIT` tương ứng.
 
+Khi có đủ thông tin xác thực, cả lần chạy thử và lần ghi đều đọc số mục thực tế trong các danh sách `CGPS List - Chunk N`. Workflow dừng trước khi ghi nếu số tên miền sau khi CGPS lọc giảm quá 20%. Lần đồng bộ đầu tiên chưa có mốc so sánh. Danh sách rỗng sau khi trừ allowlist luôn bị từ chối trước khi thêm tên miền kiểm tra.
+
+Khi gặp cảnh báo hoặc lỗi, mở bước **Check final CGPS plan** trong GitHub Actions.
+
+- Ở các mức 80%, 90% và 95%, workflow cảnh báo riêng cho số tên miền và số danh sách. Mỗi loại chỉ hiện mức cao nhất đã đạt. Hạn mức danh sách tính cả danh sách của dịch vụ khác.
+- Nếu số tên miền giảm bất thường, kiểm tra nguồn `threat-intel` và các allowlist. Chạy thử với `apply=false`. Nếu đã xác nhận mức giảm là chủ đích, đặt `max_drop_percent` (số nguyên từ 0 đến 99) khi chạy tay với `apply=true`. Lịch tự động vẫn dùng 20%.
+- Nếu thiếu thông tin xác thực, chạy thử chỉ kiểm tra hạn mức tên miền. Khi ghi, bắt buộc đọc được dữ liệu Gateway.
+
 **Allowlist phải đặt ở cả hai tầng.** Gateway gỡ false positive bằng thứ tự policy (Allow nằm trên Block); edge gỡ bằng `rules/custom_allowlists.txt`. Hai cơ chế khác nhau, không biết đến nhau. Thêm vào một nơi thôi thì tầng còn lại vẫn chặn.
 
 **`X-Blocked` cho biết tầng nào chặn.** Response có header đó là edge chặn; không có mà vẫn hỏng là Gateway chặn.
@@ -181,7 +189,9 @@ Environment variables cùng các biến như Worker, gồm `GATEWAY_REQUIRED`,
 `UPSTREAM_FALLBACK` và `GATEWAY_FAIL_OPEN_UPSTREAM`. Biến Pages có hiệu lực từ lần
 deploy Pages kế tiếp.
 Chạy **Update Gateway Security Lists** với riêng `verify_pages_fallback=true`
-trước khi chuyển tải. Bước này kiểm tra runtime, hash binary, chặn quảng cáo và phân giải DNS.
+trước khi chuyển tải. Khi đã đặt `PAGES_HEALTHCHECK_ENDPOINT`, job `standby` cũng chạy hằng ngày, độc lập với job cập nhật Gateway. Job kiểm tra runtime, hash binary, chặn quảng cáo và phân giải DNS. Nếu có `GATEWAY_CANARY_DOMAIN`, Pages phải bật `GATEWAY_REQUIRED=true` và trả về `0.0.0.0` cho tên miền này qua Gateway chính hoặc phụ. Phản hồi từ NextDNS fail-open sẽ làm kiểm tra thất bại.
+
+Job này chỉ kiểm tra khả năng phục vụ của Pages. Khi Worker gặp sự cố, cần chuyển thiết bị sang URL DoH của Pages hoặc sử dụng cơ chế chuyển tuyến đã cấu hình riêng.
 
 Khi chạy thủ công tại thư mục gốc, dùng Node 24 và chạy `npm run compile-rules`
 ngay trước `python3 scripts/healthcheck.py edge` hoặc `python3 scripts/healthcheck.py pages`.

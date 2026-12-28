@@ -94,6 +94,8 @@ Thiết bị ──DoH──▶ Worker (lớp 1: quảng cáo/tracking, ECS, Nex
 
 Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) dùng [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (ghim commit) để đẩy nhóm `threat-intel` lên Gateway, trừ đi cùng allowlist với lớp 1. Chạy hằng ngày ở chế độ kiểm tra; chỉ ghi lên Gateway khi chạy tay với `apply` hoặc khi Actions variable `GATEWAY_AUTO_APPLY=true`. Trước khi ghi, [scripts/gateway_quota.py](scripts/gateway_quota.py) kiểm tra số danh sách hiện có và áp dụng mức thấp hơn giữa 300.000 mục và `CLOUDFLARE_LIST_ITEM_LIMIT` đã cấu hình.
 
+Đồng bộ Gateway sẽ dừng nếu số tên miền giảm quá 20% so với các danh sách CGPS đang dùng. GitHub Actions cảnh báo ở mức 80%, 90% và 95% hạn mức tên miền hoặc danh sách. Đặt `PAGES_HEALTHCHECK_ENDPOINT` để kiểm tra Pages dự phòng hằng ngày. [Hướng dẫn cấu hình và xử lý lỗi](docs/SETUP_WORKERS.md).
+
 > [!WARNING]
 > Nếu một bản CGPS khác đang chạy trên cùng tài khoản, hai bên sẽ ghi đè list của nhau. Khi đó hãy dùng Security Categories có sẵn (miễn phí, không tính quota) thay cho workflow này. Giữ kiểu chặn mặc định của Gateway (`0.0.0.0`), không dùng `127.0.0.1`.
 

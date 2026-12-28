@@ -48,6 +48,9 @@ allow_ancestors = {parent for domain in allow for parent in ancestors(domain)}
 block = {domain for domain in block if domain not in allow and
          domain not in allow_ancestors and not any(parent in allow for parent in ancestors(domain))}
 block = {domain for domain in block if not any(parent in block for parent in ancestors(domain))}
+# A synthetic canary must never make an empty plan look valid.
+if not block:
+    sys.exit("No usable Gateway domains")
 canary = os.environ.get("GATEWAY_CANARY_DOMAIN", "").lower().rstrip(".")
 if canary:
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+", canary):
@@ -56,8 +59,6 @@ if canary:
         sys.exit("Gateway canary conflicts with the allowlist")
     block.add(canary)
 
-if not block:
-    sys.exit("No usable Gateway domains")
 (output / "allowlist.txt").write_text("".join(domain + "\n" for domain in sorted(allow)))
 (output / "blocklist.txt").write_text("".join(domain + "\n" for domain in sorted(block)))
 PY

@@ -1,5 +1,7 @@
 """Exercise both DNS extractors on synthetic feed text, without downloading lists."""
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +18,22 @@ def extract(kind, rows):
 
 
 class FeedTest(unittest.TestCase):
+    def test_gateway_canary_cannot_hide_an_empty_filtered_list(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            folder = Path(directory)
+            feed = folder / "feed"
+            feed.write_text("allowed.example\n")
+            for group in ("allowlist", "threat-intel"):
+                (folder / f"{group}.txt").write_text(feed.as_uri() + "\n")
+            env = {**os.environ, "SOURCES_DIR": folder.name, "CUSTOM_ALLOW_FILE": str(feed),
+                   "ALLOW_GROUPS": "allowlist", "GATEWAY_GROUPS": "threat-intel",
+                   "GATEWAY_CANARY_DOMAIN": "canary.example"}
+            result = subprocess.run(["bash", "scripts/prepare_gateway.sh", directory], cwd=ROOT,
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("No usable Gateway domains", result.stderr)
+            self.assertFalse((folder / "blocklist.txt").exists())
+
     def test_narrow_rules_never_become_domain_wide(self):
         rows = [
             "||shop.example/ads", "||shop.example:443", "||shop.example^/ad",

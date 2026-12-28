@@ -42,17 +42,40 @@ def inventory():
     for entry in managed:
         if (not re.fullmatch(r"CGPS List - Chunk [1-9][0-9]*", entry["name"])
                 or entry["type"] != "DOMAIN"
-                or not isinstance(entry.get("count"), int)
+                or type(entry.get("count")) is not int
                 or not 0 <= entry["count"] <= ITEMS_PER_LIST):
             raise ValueError("Existing CGPS list is incompatible with the pinned uploader")
-    return len(lists), len(managed)
+    return len(lists), len(managed), sum(entry["count"] for entry in managed)
+
+
+def check_drop(count, previous):
+    raw = os.getenv("GATEWAY_MAX_DROP_PERCENT") or "20"
+    if not re.fullmatch(r"[0-9]{1,2}", raw):
+        raise ValueError("Expected GATEWAY_MAX_DROP_PERCENT from 0 to 99")
+    allowed = int(raw)
+    if not previous:
+        print("No existing CGPS domains for comparison (initial sync).")
+        return
+    print(f"Gateway domains: {previous} live, {count} proposed. Maximum drop: {allowed}%.")
+    if 100 * (previous - count) > allowed * previous:
+        sys.exit(f"Gateway domain count would drop by more than {allowed}% "
+                 f"({previous} to {count}). Check threat feeds and allowlists before applying.")
+
+
+def warn_usage(resource, used, limit):
+    for threshold in (95, 90, 80):
+        if used * 100 >= threshold * limit:
+            print(f"::warning::Gateway {resource} quota at or above {threshold}% "
+                  f"({used}/{limit}, {limit - used} remaining).")
+            break
 
 
 def main():
     count = positive_decimal(sys.argv[1])
     limit = min(positive_decimal(os.getenv("CLOUDFLARE_LIST_ITEM_LIMIT") or str(ACCOUNT_ITEM_LIMIT)), ACCOUNT_ITEM_LIMIT)
     needed = (count + ITEMS_PER_LIST - 1) // ITEMS_PER_LIST
-    existing, managed = inventory() if "--live" in sys.argv[2:] else (0, 0)
+    live = "--live" in sys.argv[2:]
+    existing, managed, previous = inventory() if live else (0, 0, 0)
     free = max(0, ACCOUNT_LIST_LIMIT - existing)
     new_lists = max(0, needed - managed)
     print(
@@ -65,7 +88,11 @@ def main():
         sys.exit(f"Gateway domain quota would be exceeded: {count} > {limit}")
     if new_lists > free:
         sys.exit(f"Gateway list quota would be exceeded: need {new_lists} new slots, have {free}")
-
+    warn_usage("domain", count, limit)
+    if live:
+        # The uploader can reuse managed chunks. Other lists still occupy slots.
+        warn_usage("list", existing + new_lists, ACCOUNT_LIST_LIMIT)
+        check_drop(count, previous)
 
 
 if __name__ == "__main__":

@@ -94,6 +94,8 @@ Device ──DoH──▶ Worker (layer 1: ads/tracking, ECS, NextDNS)
 
 [Update Gateway Security Lists](.github/workflows/Update_Gateway_Security_Lists.yml) uses [CGPS](https://github.com/mrrfv/cloudflare-gateway-pihole-scripts) (pinned commit) to push the `threat-intel` group to Gateway, minus the same allowlist as layer 1. It runs daily as a check and writes to Gateway only on a manual `apply` run or when the Actions variable `GATEWAY_AUTO_APPLY=true`. Before applying, [scripts/gateway_quota.py](scripts/gateway_quota.py) checks existing lists and enforces the lower of 300,000 entries and the configured `CLOUDFLARE_LIST_ITEM_LIMIT`.
 
+Gateway sync stops if the final domain count drops by more than 20% from the live CGPS lists. Actions warns at 80%, 90% and 95% of domain or list capacity. Set `PAGES_HEALTHCHECK_ENDPOINT` to check standby Pages daily. [Setup and recovery](docs/SETUP_WORKERS.md).
+
 > [!WARNING]
 > If another CGPS instance runs on the same account, the two overwrite each other's lists. In that case use the built-in Security Categories (free, outside the quota) instead. Keep Gateway's default block response (`0.0.0.0`), not `127.0.0.1`.
 
