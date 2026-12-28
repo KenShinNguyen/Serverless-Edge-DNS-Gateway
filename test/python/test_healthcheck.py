@@ -210,11 +210,39 @@ class EdgeTest(unittest.TestCase):
 
 
 class PagesFallbackTest(EdgeTest):
-    def run_check(self, status):
-        with mock.patch.object(healthcheck, "worker_health", return_value=status), \
-             mock.patch.object(healthcheck, "probe", side_effect=self.probe), \
+    def run_check(self, status, canary="", probe=None):
+        with mock.patch.dict(os.environ, {"GATEWAY_CANARY_DOMAIN": canary}), \
+             mock.patch.object(healthcheck, "worker_health", return_value=status), \
+             mock.patch.object(healthcheck, "probe", side_effect=probe or self.probe), \
              mock.patch("builtins.print"):
             healthcheck.pages_fallback("https://p.example", "t")
+
+    def test_cold_pages_retries_until_r2_loads(self):
+        with self.assertRaisesRegex(ValueError, "waiting for R2") as caught:
+            self.run_check({"runtime": "pages", "rules_source": "embedded-fallback"})
+        self.assertNotIsInstance(caught.exception, healthcheck.DeploymentConfigurationError)
+
+    def test_standby_requires_gateway_policy_when_canary_is_configured(self):
+        status = {"ready": True, "source_sha256": self.SHA, "blocklist_sha256": "c" * 64,
+                  "runtime": "pages", "rules_source": "r2", "gateway_required": False}
+        canary = "blocked.example"
+        with self.assertRaisesRegex(healthcheck.DeploymentConfigurationError, "gateway_required"):
+            self.run_check(status, canary)
+
+        def probe(url, domain, token):
+            self.assertEqual(url, "https://p.example/dns-query")
+            if domain == canary:
+                return 0, ["0.0.0.0"], {"X-Upstream": upstream}
+            code, ips, hdr = self.probe(url, domain, token)
+            hdr["X-Upstream"] = "Gateway"
+            return code, ips, hdr
+
+        status["gateway_required"] = True
+        upstream = "Gateway-Fallback"
+        self.run_check(status, canary, probe)
+        upstream = "NextDNS-FailOpen"
+        with self.assertRaisesRegex(ValueError, "Pages canary"):
+            self.run_check(status, canary, probe)
 
     def test_passes_on_pages_with_r2(self):
         self.run_check({"ready": True, "source_sha256": self.SHA, "blocklist_sha256": "c" * 64, "runtime": "pages", "rules_source": "r2"})

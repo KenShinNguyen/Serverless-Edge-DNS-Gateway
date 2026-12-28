@@ -164,8 +164,9 @@ def edge_probes(base, token, *, gateway_required=False):
 
 def pages_fallback(base, token):
     status = worker_health(base, token)
-    # Without the RULES_BUCKET binding Pages falls back to the text handler,
-    # which reports rules_source=text and no runtime field.
+    # A cold Pages isolate can briefly serve the embedded rules before R2 loads.
+    if status.get("rules_source") == "embedded-fallback":
+        raise ValueError(f"Pages waiting for R2 rules ({readiness(status)})")
     if status.get("rules_source") != "r2":
         raise DeploymentConfigurationError(
             f"Pages rules_source={status.get('rules_source')}, expected r2; check the Pages RULES_BUCKET binding"
@@ -174,7 +175,12 @@ def pages_fallback(base, token):
         raise DeploymentConfigurationError(
             f"PAGES_HEALTHCHECK_ENDPOINT reports runtime={status.get('runtime')}, expected pages"
         )
+    check_gateway = bool(os.environ.get("GATEWAY_CANARY_DOMAIN", "").strip())
+    if check_gateway and status.get("gateway_required") is not True:
+        raise DeploymentConfigurationError("Expected gateway_required=true on standby Pages")
     edge(base, token, status=status)
+    if check_gateway:
+        check_policy_response(base + "/dns-query", token, "Pages")
 
 
 def gateway_endpoint():
@@ -219,16 +225,19 @@ def gateway(base, token, *, required=True, expect_r2=False):
 
 
 def gateway_canary(url, token, route="Worker"):
-    domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
     # Gateway gọi thẳng không có X-Upstream; qua Worker thì phải có. Hồ sơ
     # NextDNS fail-open cũng có thể chặn canary bằng 0.0.0.0, nên chỉ riêng câu
     # trả lời không chứng minh được Gateway đã trả lời.
-    via_worker = route == "Worker"
-    allowed(url, token, route, gateway_required=via_worker)
+    allowed(url, token, route, gateway_required=route != "Gateway direct")
+    check_policy_response(url, token, route)
+
+
+def check_policy_response(url, token, route):
+    domain = os.environ["GATEWAY_CANARY_DOMAIN"].lower().rstrip(".")
     rcode, ips, headers = probe(url, domain, token)
     if rcode != 0 or ips != ["0.0.0.0"] or headers.get("X-Blocked") or headers.get("X-Blocked-Private"):
         raise ValueError("Gateway canary did not return the policy block response")
-    if via_worker:
+    if route != "Gateway direct":
         require_gateway_upstream(headers, route, "canary")
 
 
