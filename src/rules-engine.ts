@@ -131,7 +131,9 @@ interface ShardedRules {
   indexSha256: string;
   index: ShardIndex;
   tables: Map<number, ZeroCopyRuleTable>;
-  retryAt: Map<number, number>;
+  // A timestamp is safe to share across Workers requests, unlike an I/O promise.
+  loading: Map<number, number>;
+  failures: Map<number, { retryAt: number; error: string }>;
 }
 
 const REVALIDATE_MS = 5 * 60 * 1000;
@@ -139,6 +141,8 @@ const ERROR_COOLDOWN_MS = 60 * 1000;
 // Request chờ lần nạp lạnh của request khác: kiểm tra mỗi COLD_POLL_MS, tối đa
 // COLD_WAIT_MS rồi trả PASS (blocklist dự phòng nhúng sẵn và Gateway vẫn lọc).
 const COLD_POLL_MS = 10;
+// Recover within the foreground budget even if the initiating client disconnects.
+const SHARD_LEASE_MS = 250;
 // Chừa 3,5 giây trong ngân sách DNS cho Gateway và fail-open.
 const COLD_WAIT_MS = 1000;
 const IN_FLIGHT_STALE_MS = 15 * 1000;
@@ -161,6 +165,12 @@ export class RuleSnapshotManager {
   private active: SnapshotState | null = null;
   // Count rule cache lookups only. A manifest refresh may need no lookup.
   private readonly cacheStats = { hits: 0, misses: 0, read_errors: 0, write_errors: 0 };
+
+  private readonly io = { r2_reads: 0, shard_followers: 0 };
+
+  public getIoStats() {
+    return { ...this.io };
+  }
 
   public getCacheStats() {
     return { ...this.cacheStats };
@@ -223,23 +233,39 @@ export class RuleSnapshotManager {
 
     const older = state.previous?.rules;
     const stale = older instanceof ZeroCopyRuleTable ? older : older?.tables.get(shard);
-    if (bucket && Date.now() >= (state.rules.retryAt.get(shard) ?? 0)) {
-      // Each request reads for itself: a request must not await a promise that
-      // another request created, and one shard is cheap to read twice.
-      const load = this.loadShard(state, state.rules, shard, bucket, ctx);
-      if (stale) ctx.waitUntil(load);
-      else await this.waitForOwnLoad(load, ctx, deadline);
+    const rules = state.rules;
+    if (bucket) {
+      // Followers use only their own timers. An old table can answer immediately
+      // during refresh. Otherwise wait briefly for the owner to populate RAM.
+      let poll = 2;
+      if ((rules.loading.get(shard) ?? 0) > Date.now()) this.io.shard_followers++;
+      while (!rules.tables.has(shard)) {
+        const now = Date.now();
+        if (now < (rules.failures.get(shard)?.retryAt ?? 0)) break;
+        const expires = rules.loading.get(shard) ?? 0;
+        if (now >= expires) {
+          const lease = now + SHARD_LEASE_MS;
+          rules.loading.set(shard, lease);
+          const load = this.loadShard(rules, shard, bucket, ctx, lease);
+          if (stale || now >= deadline) ctx.waitUntil(load);
+          else await this.waitForOwnLoad(load, ctx, deadline);
+          break;
+        }
+        if (stale || now >= deadline) break;
+        await new Promise(resolve => setTimeout(resolve, Math.min(poll, expires - now, deadline - now)));
+        poll = Math.min(5, poll * 2);
+      }
     }
-    return (state.rules.tables.get(shard) ?? stale)?.evaluate(qname) ?? "UNAVAILABLE";
+    return (rules.tables.get(shard) ?? stale)?.evaluate(qname) ?? "UNAVAILABLE";
   }
 
   // Never rejects.
   private async loadShard(
-    state: SnapshotState,
     rules: ShardedRules,
     shard: number,
     bucket: R2Bucket,
-    ctx: WaitUntil
+    ctx: WaitUntil,
+    lease: number
   ): Promise<void> {
     const { offset, length, sha256 } = rules.index.shards[shard];
     try {
@@ -247,10 +273,15 @@ export class RuleSnapshotManager {
         bucket, rules.key, `shard-${sha256}`, sha256, { offset, length }, ctx,
         (buffer) => new ZeroCopyRuleTable(buffer)
       );
+      // A late success is still valid for the same immutable digest.
       rules.tables.set(shard, table);
+      rules.failures.delete(shard);
     } catch (error) {
-      rules.retryAt.set(shard, Date.now() + ERROR_COOLDOWN_MS);
-      if (this.active === state) this.lastError = errorMessage(error);
+      if (rules.loading.get(shard) === lease && !rules.tables.has(shard)) {
+        rules.failures.set(shard, { retryAt: Date.now() + ERROR_COOLDOWN_MS, error: errorMessage(error) });
+      }
+    } finally {
+      if (rules.loading.get(shard) === lease) rules.loading.delete(shard);
     }
   }
 
@@ -264,10 +295,14 @@ export class RuleSnapshotManager {
 
   public getHealth(): RuleSnapshotHealth {
     const active = this.active !== null;
+    const rules = this.active?.rules;
+    const shardError = rules && !(rules instanceof ZeroCopyRuleTable)
+      ? rules.failures.values().next().value?.error : undefined;
+    const error = this.lastError ?? shardError ?? null;
     return {
       generatedAtMs: this.active?.generatedAtMs ?? null,
       checkedAtMs: this.active?.checkedAtMs ?? null,
-      status: active ? (this.lastError ? "stale" : "ready") : (this.lastError ? "degraded" : "uninitialized"),
+      status: active ? (error ? "stale" : "ready") : (this.lastError ? "degraded" : "uninitialized"),
       sha256: this.active?.sha256 ?? null,
       sourceSha256: this.active?.sourceSha256 ?? null,
       ruleCount: this.active?.ruleCount ?? 0,
@@ -276,7 +311,7 @@ export class RuleSnapshotManager {
       shardsLoaded: this.active && !(this.active.rules instanceof ZeroCopyRuleTable)
         ? this.active.rules.tables.size
         : null,
-      error: this.lastError
+      error
     };
   }
 
@@ -322,6 +357,7 @@ export class RuleSnapshotManager {
 
   private async reloadInternal(bucket: R2Bucket, generation: number, ctx: WaitUntil): Promise<void> {
     try {
+      this.io.r2_reads++;
       const manifestObj = await bucket.get("compiled/latest.json");
       // A replacement load owns the state even if this request eventually finishes.
       if (generation !== this.loadGeneration) return;
@@ -454,6 +490,7 @@ export class RuleSnapshotManager {
       }
     }
 
+    this.io.r2_reads++;
     const object = range ? await bucket.get(key, { range }) : await bucket.get(key);
     if (!object) throw new Error(`Missing R2 rule binary: ${key}`);
     const buffer = await object.arrayBuffer();
@@ -508,7 +545,7 @@ export class RuleSnapshotManager {
         if (old.index.shards[id].sha256 === index.shards[id].sha256) tables.set(id, table);
       }
     }
-    return { key, indexSha256, index, tables, retryAt: new Map() };
+    return { key, indexSha256, index, tables, loading: new Map(), failures: new Map() };
   }
 }
 

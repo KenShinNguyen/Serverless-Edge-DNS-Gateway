@@ -315,3 +315,53 @@ test('publishing stops when R2 stored a truncated shard file', async () => {
   s3.send = async (command) => command.constructor.name === 'HeadObjectCommand' ? { ContentLength: 10 } : send(command);
   await assert.rejects(putShardFile(s3, 'b', s.entry.sha256, s.shards), /Shard ContentLength mismatch/);
 });
+
+test('concurrent cold requests read a single shard, with a separate owner for each shard', async () => {
+  const s = snapshot({ 'ads.example': 'BLOCK', 'earlier.test': 'ALLOW' });
+  const bucket = bucketOf(s);
+  const manager = new RuleSnapshotManager();
+  await manager.evaluate('', bucket, context());
+  const requests = Array.from({ length: 32 }, () => manager.evaluate('ads.example', bucket, context()));
+  assert.equal(await manager.evaluate('earlier.test', bucket, context()), 'ALLOW');
+  assert.deepEqual(await Promise.all(requests), Array(32).fill('BLOCK'));
+  assert.deepEqual(bucket.reads, ['manifest', 'index', 'shard', 'shard']);
+  assert.deepEqual(manager.getIoStats(), { r2_reads: 4, shard_followers: 31 });
+});
+
+test('a stalled shard owner can be replaced and its late failure cannot poison the table', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const bucket = bucketOf(snapshot({ 'ads.example': 'BLOCK' }));
+  const manager = new RuleSnapshotManager();
+  await manager.evaluate('', bucket, context());
+  const get = bucket.get.bind(bucket);
+  const gate = Promise.withResolvers();
+  bucket.get = () => gate.promise;
+  const stalled = manager.evaluate('ads.example', bucket, context());
+  bucket.get = get;
+  now += 251;
+  assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+  gate.reject(new Error('late failure'));
+  assert.equal(await stalled, 'BLOCK');
+  assert.equal(manager.getHealth().status, 'ready');
+  assert.equal(manager.getHealth().error, null);
+});
+
+test('a successful shard retry clears its own health error without hiding other failures', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const s = snapshot({ 'ads.example': 'BLOCK', 'earlier.test': 'ALLOW' });
+  const bucket = bucketOf(s);
+  const manager = new RuleSnapshotManager();
+  await manager.evaluate('', bucket, context());
+  bucket.objects.clear();
+  for (const name of ['ads.example', 'earlier.test']) {
+    assert.equal(await manager.evaluate(name, bucket, context()), 'UNAVAILABLE');
+  }
+  bucket.objects.set(shardKey(s.entry.sha256), s.shards);
+  now += 60001;
+  assert.equal(await manager.evaluate('ads.example', bucket, context()), 'BLOCK');
+  assert.equal(manager.getHealth().status, 'stale');
+  assert.equal(await manager.evaluate('earlier.test', bucket, context()), 'ALLOW');
+  assert.equal(manager.getHealth().status, 'ready');
+});

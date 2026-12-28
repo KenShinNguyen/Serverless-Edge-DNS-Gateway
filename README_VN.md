@@ -118,7 +118,7 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 | `/apple` | Profile `.mobileconfig`, tự nhúng token. |
 | `/debug` | Cấu hình đã che upstream, trạng thái snapshot (cần `DEBUG_ENABLED=true`). |
 | `/dashboard` | [Giám sát DNS](docs/MONITORING.md) trong 15 hoặc 60 phút. Dùng token Bearer của bước kiểm tra sức khoẻ. |
-| `/metrics?minutes=60` | JSON tổng hợp của một isolate, nhận 15 hoặc 60 phút. Luôn yêu cầu Bearer token, kể cả khi DoH công khai. |
+| `/metrics?minutes=60` | JSON tổng hợp của một isolate, nhận 15 hoặc 60 phút. Luôn yêu cầu Bearer token, kể cả khi DoH công khai. Thêm `&scope=global` khi đã bật [tổng hợp nhiều isolate](docs/MONITORING.md). |
 
 ### Đọc kết quả `/health`
 

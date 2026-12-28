@@ -11,7 +11,7 @@ import {
 } from './dns-wire.ts';
 import { injectECS } from './dns-rewrite.ts';
 import { GatewayCircuit } from './gateway-circuit.ts';
-import { gatewayFailOpen, gatewayRequired, isGatewayLocation } from './gateway-mode.ts';
+import { gatewayRequired, isGatewayLocation } from './gateway-mode.ts';
 import type { IsolateState, RequestContext } from './state.ts';
 
 // `upstream` is reported to the client in the X-Upstream header.
@@ -31,9 +31,8 @@ export function maskUpstream(url: string): string {
   } catch { return '***'; }
 }
 
-function gatewayCircuit({ env, state }: RequestContext, location: string): GatewayCircuit | null {
+function gatewayCircuit({ env, state }: RequestContext, key: string): GatewayCircuit | null {
   if (env.GATEWAY_CIRCUIT_BREAKER !== 'true') return null;
-  const key = new URL(location).origin;
   let circuit = state.circuits.get(key);
   if (!circuit) {
     circuit = new GatewayCircuit();
@@ -44,7 +43,7 @@ function gatewayCircuit({ env, state }: RequestContext, location: string): Gatew
 
 export function circuitHealth(ctx: RequestContext, location: string | undefined) {
   if (!gatewayRequired(ctx.env) || !isGatewayLocation(location)) return null;
-  return gatewayCircuit(ctx, location)?.health() ?? null;
+  return gatewayCircuit(ctx, new URL(location).origin)?.health() ?? null;
 }
 
 // A refusal/redirect or an ambiguous response is not evidence of an outage.
@@ -137,26 +136,20 @@ export async function resolveQuery(
 ): Promise<Answer> {
   const { env, config, state } = ctx;
   if (gatewayRequired(env)) {
-    const primary = env.UPSTREAM_PRIMARY;
-    if (!isGatewayLocation(primary)) {
+    const { locations, failOpen } = state.gateway(env);
+    if (!locations.length) {
       return { data: buildServfail(query), upstream: 'Gateway-Unconfigured' };
     }
-    const failOpen = gatewayFailOpen(env) ? env.GATEWAY_FAIL_OPEN_UPSTREAM : undefined;
     const gatewayDeadline = failOpen ? deadline - GATEWAY_FAIL_OPEN_RESERVE_MS : deadline;
-    const locations = [{ url: primary, label: 'Gateway', role: 'primary' }];
-    if (isGatewayLocation(env.UPSTREAM_FALLBACK) &&
-        new URL(env.UPSTREAM_FALLBACK).origin !== new URL(primary).origin) {
-      locations.push({ url: env.UPSTREAM_FALLBACK, label: 'Gateway-Fallback', role: 'fallback' });
-    }
     // Vì sao từng location bị bỏ qua. Ghi vào log khi phải rời Gateway, để
     // biết fail-open xảy ra do timeout, HTTP lỗi, SERVFAIL hay circuit đang mở.
     const reasons: Array<{ location: string; reason: string }> = [];
-    for (const { url: location, label, role } of locations) {
+    for (const { url: location, origin, label, role } of locations) {
       if (Date.now() >= gatewayDeadline) {
         reasons.push({ location: role, reason: 'deadline' });
         break;
       }
-      const circuit = gatewayCircuit(ctx, location);
+      const circuit = gatewayCircuit(ctx, origin);
       const ticket = circuit ? circuit.acquire(UPSTREAM_TIMEOUT + 1000) : 0;
       if (ticket === null) {
         reasons.push({ location: role, reason: 'circuit_open' });

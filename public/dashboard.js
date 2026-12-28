@@ -2,7 +2,8 @@
 const el = id => document.getElementById(id);
 const set = (id, text) => { el(id).textContent = text; };
 const number = n => n.toLocaleString('vi-VN', { maximumFractionDigits: 1 });
-const time = ms => new Date(ms).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+const clock = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' });
+const time = ms => clock.format(ms);
 const percent = (part, total) => total ? number(100 * part / total) + '%' : '—';
 const bound = n => n === null ? '—' : (typeof n === 'number' ? '≤ ' + n : n) + ' ms';
 const circuit = c => c ? ({ closed: 'Đang cho phép', open: 'Tạm ngắt', half_open: 'Thử lại' })[c.state] : 'Chưa bật';
@@ -46,20 +47,35 @@ function chart(series) {
 
 function render(data) {
   const { totals: t, latency_ms: latency, cache, rules, circuits } = data;
-  const since = data.first_query === null ? '' : ' từ ' + time(data.first_query);
-  set('scope', (data.runtime === 'pages' ? 'Pages' : 'Worker') + ' · Một isolate' + since + ' · Cập nhật lúc ' + time(data.as_of));
+  const global = data.scope === 'global';
+  el('view').hidden = !global && !data.global_enabled;
+  el('view').value = data.scope;
+  el('report').dataset.scope = data.scope;
+  el('report').dataset.minutes = data.minutes;
+  el('breakdown').hidden = el('cache-panel').hidden = el('local-note').hidden = global;
+  el('global-note').hidden = !global;
+  const since = data.first_query == null ? '' : ' từ ' + time(data.first_query);
+  set('scope', global ? 'Toàn hệ thống · Đến ' + time(data.as_of) : (data.runtime === 'pages' ? 'Pages' : 'Worker') + ' · Một isolate' + since + ' · Cập nhật lúc ' + time(data.as_of));
   set('queries', number(t.queries));
   set('rate', percent(t.blocked, t.queries));
   set('blocked', number(t.blocked) + ' truy vấn');
-  set('mean', latency.mean === null ? '—' : number(latency.mean) + ' ms');
-  set('percentiles', 'P50 ' + bound(latency.p50_upper) + ' · P95 ' + bound(latency.p95_upper));
+  set('mean', latency?.mean == null ? '—' : number(latency.mean) + ' ms');
+  set('percentiles', !latency ? 'P50 — · P95 —' : global
+    ? 'P50 ' + number(latency.p50) + ' ms · P95 ' + number(latency.p95) + ' ms'
+    : 'P50 ' + bound(latency.p50_upper) + ' · P95 ' + bound(latency.p95_upper));
   set('failopen', number(t.fail_open));
   chart(data.series);
+  const failures = [['Lượt thử lỗi', t.gateway_errors], ['Phản hồi SERVFAIL', t.servfail]];
+  if (global) {
+    details('gateway', failures);
+    return;
+  }
   details('blocks', [['Tên miền', t.domain], ['Tên miền nội bộ', t.private], ['Loại truy vấn', t.type], ['Tổng cộng', t.blocked]]);
-  details('gateway', [['Lượt thử lỗi', t.gateway_errors], ['Phản hồi SERVFAIL', t.servfail],
+  details('gateway', [...failures,
     ['Gateway chính', circuit(circuits.primary)], ['Gateway phụ', circuit(circuits.fallback)]]);
   details('cache', [['Tỷ lệ cache hit', percent(cache.hits, cache.hits + cache.misses)],
     ['Hit / Miss', number(cache.hits) + ' / ' + number(cache.misses)], ['Lỗi đọc / ghi', cache.read_errors + ' / ' + cache.write_errors],
+    ['Lượt đọc R2', data.rules_io?.r2_reads ?? '—'], ['Dùng chung lượt tải', data.rules_io?.shard_followers ?? '—'],
     ['Quy tắc trong bộ lọc', rules.count], ['Trạng thái', ({
       uninitialized: 'Chưa nạp', ready: 'Sẵn sàng', stale: 'Dùng bản trước', degraded: 'Dự phòng'
     })[rules.status]]]);
@@ -69,6 +85,8 @@ function logout() {
   pending?.abort();
   pending = undefined;
   token = el('token').value = '';
+  el('view').value = 'isolate';
+  el('view').hidden = true;
   for (const id of ['chart','blocks','gateway','cache','queries','blocked','rate','mean','percentiles',
     'failopen','point','from','to','scope','peak']) el(id).replaceChildren();
   el('report').hidden = el('notice').hidden = el('logout').hidden = true;
@@ -79,11 +97,13 @@ function logout() {
 async function refresh() {
   pending?.abort();
   const controller = pending = new AbortController();
+  const global = el('view').value === 'global';
   const timeout = setTimeout(() => controller.abort(), 10000);
   el('refresh').disabled = el('access').querySelector('button').disabled = true;
   el('notice').hidden = true;
   try {
-    const res = await fetch('/metrics?minutes=' + el('minutes').value, {
+    const params = new URLSearchParams({ minutes: el('minutes').value, scope: el('view').value });
+    const res = await fetch('/metrics?' + params, {
       headers: { Authorization: 'Bearer ' + token }, cache: 'no-store',
       mode: 'same-origin', redirect: 'error', signal: controller.signal
     });
@@ -102,10 +122,16 @@ async function refresh() {
     el('report').hidden = el('logout').hidden = false;
   } catch {
     if (pending !== controller) return;
-    set('notice', 'Không thể tải số liệu. Hãy kiểm tra kết nối và thử lại.');
+    const message = global ? 'Không tải được dữ liệu Analytics Engine.' : 'Không tải được dữ liệu phiên Worker.';
     el('notice').hidden = false;
-    if (!el('report').hidden) set('scope', 'Đang hiển thị số liệu cũ của ' + el('chart').childElementCount + ' phút.');
-    else token = '';
+    if (!el('report').hidden) {
+      el('minutes').value = el('report').dataset.minutes;
+      el('view').value = el('report').dataset.scope;
+      set('notice', message + ' Đang giữ số liệu cũ. Vui lòng thử lại.');
+    } else {
+      set('notice', message + ' Hãy kiểm tra kết nối và thử lại.');
+      token = '';
+    }
   } finally {
     clearTimeout(timeout);
     if (!pending || pending === controller) {
@@ -121,6 +147,6 @@ el('access').onsubmit = event => {
   el('token').value = '';
   refresh();
 };
-el('refresh').onclick = el('minutes').onchange = refresh;
+el('refresh').onclick = el('minutes').onchange = el('view').onchange = refresh;
 el('logout').onclick = logout;
 window.addEventListener('pagehide', logout);

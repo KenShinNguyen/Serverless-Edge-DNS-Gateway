@@ -41,6 +41,7 @@
       <div class="top">
         <div><h1>Tổng quan DNS</h1><p id="scope"></p></div>
         <div class="tools">
+          <select id="view" aria-label="Phạm vi" hidden><option value="isolate">Phiên hiện tại</option><option value="global">Toàn hệ thống</option></select>
           <select id="minutes" aria-label="Khoảng thời gian"><option value="15">15 phút qua</option><option value="60" selected>60 phút qua</option></select>
           <button id="refresh" class="primary">Làm mới</button>
         </div>
@@ -57,11 +58,12 @@
         <div class="axis"><span id="from"></span><span id="point" aria-live="polite"></span><span id="to"></span></div>
       </article>
       <div class="details">
-        <article><h2>Chặn tại edge</h2><dl id="blocks"></dl></article>
+        <article id="breakdown"><h2>Chặn tại edge</h2><dl id="blocks"></dl></article>
         <article><h2>Gateway và DNS</h2><dl id="gateway"></dl></article>
-        <article><h2>Cache quy tắc</h2><dl id="cache"></dl><small>Tính từ lúc phiên khởi động</small></article>
+        <article id="cache-panel"><h2>Cache quy tắc</h2><dl id="cache"></dl><small>Tính từ lúc phiên khởi động</small></article>
       </div>
-      <p class="foot">Số liệu thuộc một phiên xử lý (isolate). Khi làm mới, Cloudflare có thể chọn phiên khác. P50 và P95 là cận trên của khoảng đo. Độ trễ tính tại Worker, gồm cả truy vấn chặn tại chỗ.</p>
+      <p class="foot" id="global-note" hidden>Số liệu ước tính từ Analytics Engine theo các phút đã kết thúc. Dữ liệu có thể đến trễ. Cache và trạng thái kết nối Gateway chỉ có trong chế độ từng phiên.</p>
+      <p class="foot" id="local-note">Số liệu thuộc một phiên xử lý (isolate). Khi làm mới, Cloudflare có thể chọn phiên khác. P50 và P95 là cận trên của khoảng đo. Độ trễ tính tại Worker, gồm cả truy vấn chặn tại chỗ.</p>
     </section>
   </main>
 </body>
