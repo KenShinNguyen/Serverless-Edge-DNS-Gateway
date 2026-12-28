@@ -43,7 +43,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_GEO_BYPASS` | `dns10.quad9.net` | Resolver không ECS, dùng khi câu trả lời là loopback. Tắt ở chế độ Gateway. |
 | `GEO_BYPASS_MODE` | `allowlist` | `allowlist` \| `disabled` \| `legacy-loopback`. |
 | `UPSTREAM_NEXTDNS` | *(trống, tắt)* | **Secret.** `https://dns.nextdns.io/<id>`. |
-| `NEXTDNS_DOMAINS` | YouTube + Reddit | Danh sách domain gửi tới NextDNS. |
+| `NEXTDNS_DOMAINS` | YouTube + Reddit | Danh sách domain gửi tới NextDNS. Khi NextDNS không kết nối được hoặc trả SERVFAIL trần/do lỗi mạng, truy vấn đi theo đường thường, không qua bộ lọc của hồ sơ. |
 | `DOH_TOKEN` | *(trống)* | **Secret.** Khi đặt, mọi route cần token trong path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
 | `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health` và `/dns-query` (dùng bởi healthcheck CI). Đặt khác `DOH_TOKEN`: nếu chỉ có biến này, nó cũng là token trên đường dẫn của mọi thiết bị. |
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Việc này giảm truy vấn lên upstream, không giảm hạn mức Workers: truy vấn đã tới Worker thì đã bị tính. `BLOCK_HTTPS` còn làm mất gợi ý HTTP/3/ECH qua DNS. |

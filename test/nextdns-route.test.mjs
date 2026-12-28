@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isNextDnsLocation } from '../src/config.ts';
-import { query, response, record, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
+import { query, response, record, opt, rcodeOf, makeRulesBucket, matchingAnswer } from './helpers.mjs';
 
 let instance = 0;
 async function loadWorker() {
@@ -82,6 +82,37 @@ test('a NextDNS failure falls back to the normal upstream', async () => {
 
   assert.equal(rcodeOf(await res.arrayBuffer()), 0);
   assert.deepEqual(calls.map(c => c.url), [NEXTDNS, GATEWAY]);
+});
+
+test('a plain NextDNS SERVFAIL falls back to Gateway', async () => {
+  const worker = await loadWorker();
+  const calls = stubFetch(async (url) =>
+    new Response(url === NEXTDNS ? response({ flags: 0x8182 }) : answer(), { status: 200 }));
+
+  const res = await call(worker, 'www.youtube.com', {
+    UPSTREAM_NEXTDNS: NEXTDNS, GATEWAY_REQUIRED: 'true', UPSTREAM_PRIMARY: GATEWAY
+  });
+
+  assert.equal(res.headers.get('x-upstream'), 'Gateway');
+  assert.equal(rcodeOf(await res.arrayBuffer()), 0);
+  assert.deepEqual(calls.map(c => c.url), [NEXTDNS, GATEWAY]);
+});
+
+test('NextDNS policy answers are kept: DNSSEC SERVFAIL, REFUSED and NXDOMAIN', async () => {
+  // EDE 6: DNSSEC Bogus.
+  const bogus = opt({ rdata: [0, 15, 0, 2, 0, 6] });
+  for (const [flags, additional] of [[0x8182, [bogus]], [0x8185, []], [0x8183, []]]) {
+    const worker = await loadWorker();
+    const calls = stubFetch(async () => new Response(response({ flags, additional }), { status: 200 }));
+
+    const res = await call(worker, 'www.youtube.com', {
+      UPSTREAM_NEXTDNS: NEXTDNS, GATEWAY_REQUIRED: 'true', UPSTREAM_PRIMARY: GATEWAY
+    });
+
+    assert.equal(res.headers.get('x-upstream'), 'NextDNS');
+    assert.equal(rcodeOf(await res.arrayBuffer()), flags & 15);
+    assert.deepEqual(calls.map(c => c.url), [NEXTDNS]);
+  }
 });
 
 test('NEXTDNS_DOMAINS replaces the default list', async () => {

@@ -43,7 +43,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_GEO_BYPASS` | `dns10.quad9.net` | Non-ECS resolver used when the answer is loopback. Off in Gateway mode. |
 | `GEO_BYPASS_MODE` | `allowlist` | `allowlist` \| `disabled` \| `legacy-loopback`. |
 | `UPSTREAM_NEXTDNS` | *(empty, off)* | **Secret.** `https://dns.nextdns.io/<id>`. |
-| `NEXTDNS_DOMAINS` | YouTube + Reddit | Domains sent to NextDNS. |
+| `NEXTDNS_DOMAINS` | YouTube + Reddit | Domains sent to NextDNS. If NextDNS is unreachable or returns a plain or network-only SERVFAIL, the query takes the normal path, without the profile's filtering. |
 | `DOH_TOKEN` | *(empty)* | **Secret.** When set, every route needs the token in the path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
 | `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health` and `/dns-query` (used by the CI health check). Set it to a different value from `DOH_TOKEN`: if only this one is set, it is also the path token on every device. |
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. This saves upstream queries, not Workers quota: a query that reached the Worker already counts. `BLOCK_HTTPS` also drops DNS-delivered HTTP/3/ECH hints. |

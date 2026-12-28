@@ -175,6 +175,26 @@ class EdgeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "serving blocklist"):
                 healthcheck.edge("https://w.example", "t")
 
+    def test_not_ready_reports_why(self):
+        status = {
+            "ready": False, "rules_status": "uninitialized", "last_reload_error": None,
+            "rules_shards_loaded": None, "gateway_upstream_configured": True,
+            "rules_cache": {"hits": 0, "misses": 2, "read_errors": 0, "write_errors": 0},
+        }
+        with mock.patch.object(healthcheck, "worker_health", return_value=status), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(
+                ValueError,
+                r"^Worker is not ready \(rules_status=uninitialized, last_reload_error=None, "
+                r"shards_loaded=None, gateway_upstream_configured=True, cache_hits=0, cache_misses=2,"
+            ):
+                healthcheck.edge("https://w.example", "t")
+
+    def test_not_ready_without_diagnostic_fields_is_still_retryable(self):
+        with mock.patch.object(healthcheck, "worker_health", return_value={"ready": False}), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "Worker is not ready") as caught:
+                healthcheck.edge("https://w.example", "t")
+        self.assertNotIsInstance(caught.exception, healthcheck.DeploymentConfigurationError)
+
     def test_missing_source_hash_is_a_configuration_error(self):
         with mock.patch.object(healthcheck, "worker_health", return_value={"ready": True}), mock.patch("builtins.print"):
             with self.assertRaises(healthcheck.DeploymentConfigurationError):
