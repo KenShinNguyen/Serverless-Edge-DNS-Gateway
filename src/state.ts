@@ -2,9 +2,11 @@
 // a request handler receives it explicitly instead of reaching for globals.
 import type { Config, Env } from './config.ts';
 import type { GatewayCircuit } from './gateway-circuit.ts';
+import { DnsMetrics, type Observation } from './metrics.ts';
 import { RuleSnapshotManager } from './rules-engine.ts';
 
 export class IsolateState {
+  readonly metrics = new DnsMetrics();
   readonly rules = new RuleSnapshotManager();
   // One circuit per Gateway origin.
   readonly circuits = new Map<string, GatewayCircuit>();
@@ -17,7 +19,7 @@ export class IsolateState {
   lastNextDnsFailure: { error: string; at: string } | null = null;
 }
 
-export interface RequestContext {
+export interface RequestContext extends Observation {
   env: Env;
   config: Config;
   state: IsolateState;

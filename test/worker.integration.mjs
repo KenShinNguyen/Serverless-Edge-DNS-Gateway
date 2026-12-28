@@ -85,6 +85,12 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   assert.equal(counts(control.data).an, 1);
   assert.deepEqual(calls, [{ url: gateway, body: control.body }]);
 
+  assert.equal((await mf.dispatchFetch(origin + '/metrics')).status, 401);
+  const metrics = await (await mf.dispatchFetch(origin + '/metrics?minutes=15', { headers })).json();
+  assert.equal(metrics.totals.queries, 4);
+  assert.equal(metrics.totals.blocked, 3);
+  assert.equal(metrics.series.length, 15);
+
   // No fail-open profile is bound here. An outage must not use a public DNS server.
   if (config.vars.GATEWAY_CIRCUIT_BREAKER === 'true') {
     unavailable = true;
@@ -96,5 +102,9 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
     assert.equal(gateway_circuits.primary.state, 'open');
     assert.equal(gateway_circuits.primary.skipped, 1);
     assert.equal(gateway_circuits.fallback, null);
+    const outage = await (await mf.dispatchFetch(origin + '/metrics', { headers })).json();
+    assert.equal(outage.totals.servfail, 4);
+    assert.equal(outage.totals.gateway_errors, 3); // The fourth query skipped the open circuit.
+    assert.equal(outage.totals.fail_open, 0);
   }
 });

@@ -34,6 +34,7 @@ class DeployHealthTest(unittest.TestCase):
         settings = {"GITHUB_SHA": self.version, "HEALTHCHECK_ENDPOINT": self.base, "DOH_ACCESS_TOKEN": "test"}
         with mock.patch.dict(os.environ, settings, clear=True), \
              mock.patch.object(sys, "argv", ["healthcheck.py", "deploy"]), \
+             mock.patch.object(healthcheck, "dashboard_probe") as dashboard, \
              mock.patch.object(healthcheck.time, "sleep") as sleep, \
              mock.patch.object(healthcheck, "worker_health", side_effect=[
                  {**self.ready, "version": "b" * 40}, self.ready]), \
@@ -41,11 +42,29 @@ class DeployHealthTest(unittest.TestCase):
                  (3, [], {"X-Blocked": "doubleclick.net"}), (0, ["8.8.8.8"], {})]) as probe, \
              mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(healthcheck.main(), 0)
+            dashboard.assert_called_once_with(self.base, "test")
             sleep.assert_called_once_with(20)
             self.assertEqual(probe.call_args_list, [
                 mock.call(self.base + "/dns-query", "doubleclick.net", "test"),
                 mock.call(self.base + "/dns-query", "google.com", "test"),
             ])
+
+    def test_dashboard_checks_both_token_states_and_cache_policy(self):
+        page = (b'<script src="/dashboard.js"></script>', headers("text/html"))
+        denied = HTTPError(self.base + "/metrics", 401, "x", headers("text/plain"), io.BytesIO(b""))
+        body, hdr = json_reply({"scope": "isolate", "series": [{}] * 15})
+        with mock.patch.object(healthcheck, "request", side_effect=[page, (body, hdr)]):
+            with self.assertRaisesRegex(healthcheck.DeploymentConfigurationError, "anonymous"):
+                healthcheck.dashboard_probe(self.base, "token")
+        with mock.patch.object(healthcheck, "request", side_effect=[page, denied, (body, hdr)]):
+            with self.assertRaisesRegex(ValueError, "uncached"):
+                healthcheck.dashboard_probe(self.base, "token")
+        hdr["Cache-Control"] = "private, no-store"
+        with mock.patch.object(healthcheck, "request", side_effect=[page, denied, (body, hdr)]) as req:
+            healthcheck.dashboard_probe(self.base, "token")
+            self.assertEqual(req.call_args_list, [
+                mock.call(self.base + "/dashboard"), mock.call(self.base + "/metrics"),
+                mock.call(self.base + "/metrics?minutes=15", "token")])
 
     def test_wrong_runtime_or_missing_snapshot_cannot_pass(self):
         for change in ({"runtime": "pages"}, {"rules_source": "embedded-fallback"}, {"ready": False}):
@@ -288,6 +307,11 @@ class GatewayUpstreamTest(unittest.TestCase):
     version = "a" * 40
     ready = {"ready": True, "runtime": "worker", "version": version, "rules_source": "r2",
              "gateway_required": True}
+
+    def setUp(self):
+        dashboard = mock.patch.object(healthcheck, "dashboard_probe")
+        dashboard.start()
+        self.addCleanup(dashboard.stop)
 
     @staticmethod
     def worker(upstream):

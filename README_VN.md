@@ -45,7 +45,7 @@ Biến thường nằm trong khối `vars` của [wrangler.jsonc](wrangler.jsonc
 | `UPSTREAM_NEXTDNS` | *(trống, tắt)* | **Secret.** `https://dns.nextdns.io/<id>`. |
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Danh sách domain gửi tới NextDNS. Khi NextDNS không kết nối được hoặc trả SERVFAIL trần/do lỗi mạng, truy vấn đi theo đường thường, không qua bộ lọc của hồ sơ. |
 | `DOH_TOKEN` | *(trống)* | **Secret.** Khi đặt, mọi route cần token trong path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
-| `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health` và `/dns-query` (dùng bởi healthcheck CI). Đặt khác `DOH_TOKEN`: nếu chỉ có biến này, nó cũng là token trên đường dẫn của mọi thiết bị. |
+| `DOH_ACCESS_TOKEN` | *(trống)* | **Secret.** Token Bearer cho `/health`, `/metrics` và `/dns-query` (dùng bởi healthcheck CI). Đặt khác `DOH_TOKEN`: nếu chỉ có biến này, nó cũng là token trên đường dẫn của mọi thiết bị. |
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Trả NODATA ngay tại edge. Việc này giảm truy vấn lên upstream, không giảm hạn mức Workers: truy vấn đã tới Worker thì đã bị tính. `BLOCK_HTTPS` còn làm mất gợi ý HTTP/3/ECH qua DNS. |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN cho `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(trống)* | Chỉ cần khi website gọi endpoint bằng JavaScript. |
@@ -117,6 +117,8 @@ Workflow [Update Gateway Security Lists](.github/workflows/Update_Gateway_Securi
 | `/health` | JSON trạng thái snapshot R2 và cấu hình Gateway; `503` khi chưa sẵn sàng. Cần Bearer token nếu có `DOH_ACCESS_TOKEN`. |
 | `/apple` | Profile `.mobileconfig`, tự nhúng token. |
 | `/debug` | Cấu hình đã che upstream, trạng thái snapshot (cần `DEBUG_ENABLED=true`). |
+| `/dashboard` | [Giám sát DNS](docs/MONITORING.md) trong 15 hoặc 60 phút. Dùng token Bearer của bước kiểm tra sức khoẻ. |
+| `/metrics?minutes=60` | JSON tổng hợp của một isolate, nhận 15 hoặc 60 phút. Luôn yêu cầu Bearer token, kể cả khi DoH công khai. |
 
 ### Đọc kết quả `/health`
 

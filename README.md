@@ -45,7 +45,7 @@ Plain variables live in the `vars` block of [wrangler.jsonc](wrangler.jsonc) —
 | `UPSTREAM_NEXTDNS` | *(empty, off)* | **Secret.** `https://dns.nextdns.io/<id>`. |
 | `NEXTDNS_DOMAINS` | YouTube + Reddit | Domains sent to NextDNS. If NextDNS is unreachable or returns a plain or network-only SERVFAIL, the query takes the normal path, without the profile's filtering. |
 | `DOH_TOKEN` | *(empty)* | **Secret.** When set, every route needs the token in the path: `/dns-query/<token>`, `/apple/<token>`, `/debug/<token>`. |
-| `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health` and `/dns-query` (used by the CI health check). Set it to a different value from `DOH_TOKEN`: if only this one is set, it is also the path token on every device. |
+| `DOH_ACCESS_TOKEN` | *(empty)* | **Secret.** Bearer token for `/health`, `/metrics` and `/dns-query` (used by the CI health check). Set it to a different value from `DOH_TOKEN`: if only this one is set, it is also the path token on every device. |
 | `BLOCK_ANY` / `BLOCK_AAAA` / `BLOCK_PTR` / `BLOCK_HTTPS` | `true` / `false` / `false` / `false` | Answer NODATA at the edge. This saves upstream queries, not Workers quota: a query that reached the Worker already counts. `BLOCK_HTTPS` also drops DNS-delivered HTTP/3/ECH hints. |
 | `BLOCK_PRIVATE_TLD` | `true` | NXDOMAIN for `.lan`, `.home`, `.internal`. |
 | `CORS_ORIGIN` | *(empty)* | Only needed when a website calls the endpoint from JavaScript. |
@@ -117,6 +117,8 @@ Gateway sync stops if the final domain count drops by more than 20% from the liv
 | `/health` | JSON status of the R2 snapshot and Gateway config; `503` until ready. Needs the Bearer token when `DOH_ACCESS_TOKEN` is set. |
 | `/apple` | `.mobileconfig` profile, token embedded. |
 | `/debug` | Masked config and snapshot state (requires `DEBUG_ENABLED=true`). |
+| `/dashboard` | [DNS monitoring](docs/MONITORING.md) in Vietnamese. Enter the health-check Bearer token. No token is saved to browser storage. |
+| `/metrics?minutes=60` | Private JSON for this isolate, 15 or 60 minute buckets. Requires a Bearer token even when the DoH endpoint is public. |
 
 ### Reading `/health`
 

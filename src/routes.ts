@@ -193,3 +193,26 @@ export async function handleAppleProfile(request: Request, config: Config): Prom
     }
   });
 }
+
+// Read only. Opening the dashboard must not warm the cache or trigger an upstream query.
+export function handleMetrics(request: Request, ctx: RequestContext, authorized: boolean): Response {
+  const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Authorization' };
+  if (!authorized) return new Response('Unauthorized', { status: 401, headers });
+  if (request.method !== 'GET') return new Response('Method Not Allowed', {
+    status: 405, headers: { ...headers, Allow: 'GET' }
+  });
+  const minutes = new URL(request.url).searchParams.get('minutes') ?? '60';
+  if (minutes !== '15' && minutes !== '60') return new Response('Expected 15 or 60 minutes', { status: 400, headers });
+  const { state, env } = ctx;
+  const rules = state.rules.getHealth();
+  return Response.json({
+    ...state.metrics.snapshot(minutes === '15' ? 15 : 60, Date.now()),
+    runtime: env.CF_PAGES ? 'pages' : 'worker',
+    rules: { status: rules.status, count: rules.ruleCount, shards_loaded: rules.shardsLoaded },
+    cache: state.rules.getCacheStats(),
+    circuits: {
+      primary: circuitHealth(ctx, env.UPSTREAM_PRIMARY),
+      fallback: circuitHealth(ctx, env.UPSTREAM_FALLBACK)
+    }
+  }, { headers });
+}
