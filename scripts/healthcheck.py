@@ -51,6 +51,24 @@ def worker_health(base, token):
         raise ValueError("Worker /health did not return JSON; check the production URL and deployment") from None
 
 
+def readiness(status):
+    """Why a Worker is not ready, from fields /health already reports.
+
+    uninitialized without a reload error: the snapshot did not load in time.
+    ready with shards_loaded=0: the index loaded, but the rule shard did not.
+    Otherwise last_reload_error names the R2 or snapshot failure.
+    """
+    cache = status.get("rules_cache")
+    cache = cache if isinstance(cache, dict) else {}
+    return ", ".join([
+        f"rules_status={status.get('rules_status')}",
+        f"last_reload_error={status.get('last_reload_error')}",
+        f"shards_loaded={status.get('rules_shards_loaded')}",
+        f"gateway_upstream_configured={status.get('gateway_upstream_configured')}",
+        *(f"cache_{key}={cache.get(key)}" for key in ("hits", "misses", "read_errors", "write_errors")),
+    ])
+
+
 # Giá trị X-Upstream khi Worker thật sự trả lời bằng Gateway. Thiếu header, hoặc
 # NextDNS-FailOpen, nghĩa là Gateway không trả lời được Worker: câu trả lời vẫn
 # đúng nên mọi phép kiểm tra khác vẫn qua, và sự cố bị che mất.
@@ -89,7 +107,7 @@ def edge(base, token, *, status=None):
         status = worker_health(base, token)
     print(f"Worker health: runtime={status.get('runtime')}, version={status.get('version')}", flush=True)
     if not status["ready"]:
-        raise ValueError("Worker is not ready")
+        raise ValueError(f"Worker is not ready ({readiness(status)})")
     # So với source_sha256, không phải blocklist_sha256.
     #
     # blocklist_sha256 là hash của artifact nhị phân trên R2; fields[-1] là hash
@@ -132,7 +150,7 @@ def deployed_worker(base, token):
     if status.get("runtime") != "worker" or status.get("version") != expected:
         raise ValueError(f"Waiting for Worker version {expected[:12]}")
     if status.get("ready") is not True or status.get("rules_source") != "r2":
-        raise ValueError("Deployed Worker is not ready with R2 rules")
+        raise ValueError(f"Deployed Worker is not ready with R2 rules ({readiness(status)})")
     edge_probes(base, token, gateway_required=status.get("gateway_required") is True)
     print(f"Verified Worker version {expected[:12]} with R2 rules")
 
@@ -188,7 +206,7 @@ def gateway_configuration(base, token, *, required=True, expect_r2=False):
         if not upstream:
             raise DeploymentConfigurationError("Worker does not report a configured Gateway UPSTREAM_PRIMARY")
         if not ready or source != "r2":
-            raise ValueError("Worker has not loaded a valid R2 rules snapshot")
+            raise ValueError(f"Worker has not loaded a valid R2 rules snapshot ({readiness(status)})")
     if status["gateway_required"] is not required:
         raise ValueError(f"Expected gateway_required={str(required).lower()} on the Worker")
     return direct

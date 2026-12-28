@@ -120,6 +120,22 @@ test('oversized POST bodies and GET parameters get 413', async () => {
   assert.equal(res.status, 413);
 });
 
+test('GET and POST share the exact query size limit', async () => {
+  const { default: worker } = await loadModule();
+  globalThis.fetch = async (_url, init) => good(init);
+  for (const [size, status] of [[4096, 200], [4097, 413], [4098, 413], [4099, 413]]) {
+    const message = new Uint8Array(size);
+    message.set(new Uint8Array(query()));
+    const get = await worker.fetch(
+      new Request('https://dns.example.workers.dev/dns-query?dns=' + Buffer.from(message).toString('base64url')),
+      { RULES_BUCKET },
+      { waitUntil() {} }
+    );
+    assert.equal(get.status, status, `GET ${size}`);
+    assert.equal((await post(worker, message.buffer)).status, status, `POST ${size}`);
+  }
+});
+
 test('an upstream answer with the wrong ID or question falls over to the next upstream', async () => {
   const { default: worker } = await loadModule();
   const hosts = [];

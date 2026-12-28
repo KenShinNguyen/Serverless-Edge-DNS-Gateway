@@ -22,6 +22,7 @@ import {
   hasPlainQuestionName,
   matchesSuffix,
   minResponseTtl,
+  retryableServfail,
   skipQuestions,
 } from './dns-wire.ts';
 import { gatewayRequired } from './gateway-mode.ts';
@@ -87,12 +88,15 @@ async function readQuery(request: Request, cors: HeaderMap): Promise<ArrayBuffer
   if (request.method === 'GET') {
     const dns = new URL(request.url).searchParams.get('dns');
     if (!dns) return new Response('Missing dns parameter', { status: 400, headers: cors });
-    // base64url: 4 ký tự cho 3 byte.
+    // base64url: 4 ký tự cho 3 byte. Chặn sớm để không giải mã chuỗi quá dài;
+    // làm tròn lên nên vẫn lọt tối đa 2 byte, phải kiểm lại sau khi giải mã.
     if (dns.length > Math.ceil(MAX_QUERY_BYTES / 3) * 4) return new Response('Query too large', { status: 413, headers: cors });
     try {
       const b64 = dns.replace(/-/g, '+').replace(/_/g, '/');
       const padded = b64 + '=='.slice(0, (4 - b64.length % 4) % 4);
-      return Uint8Array.from(atob(padded), c => c.charCodeAt(0)).buffer;
+      const decoded = atob(padded);
+      if (decoded.length > MAX_QUERY_BYTES) return new Response('Query too large', { status: 413, headers: cors });
+      return Uint8Array.from(decoded, c => c.charCodeAt(0)).buffer;
     } catch {
       // atob throws on malformed base64 — answer 400 instead of crashing
       return new Response('Invalid dns parameter', { status: 400, headers: cors });
@@ -135,11 +139,13 @@ async function applyDomainPolicy(
   }
 
   // NextDNS route: the original query (no ECS) goes to the NextDNS profile.
-  // If NextDNS fails, fall through to the normal path so the site still
+  // If NextDNS fails, or answers with a SERVFAIL that carries no policy or
+  // DNSSEC decision, fall through to the normal path so the site still
   // resolves, just without the profile's filtering.
   if (config.upstreams.nextDns && matchesSuffix(config.nextDnsDomains, domain)) {
     try {
       const data = await forwardQuery(query, config.upstreams.nextDns, true, deadline);
+      if (retryableServfail(data)) throw new Error('DNS SERVFAIL');
       return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': 'NextDNS' }) });
     } catch (error) {
       state.lastNextDnsFailure = {
