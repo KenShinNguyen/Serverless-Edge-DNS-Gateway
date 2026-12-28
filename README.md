@@ -118,7 +118,7 @@ Gateway sync stops if the final domain count drops by more than 20% from the liv
 | `/apple` | `.mobileconfig` profile, token embedded. |
 | `/debug` | Masked config and snapshot state (requires `DEBUG_ENABLED=true`). |
 | `/dashboard` | [DNS monitoring](docs/MONITORING.md) in Vietnamese. Enter the health-check Bearer token. No token is saved to browser storage. |
-| `/metrics?minutes=60` | Private JSON for this isolate, 15 or 60 minute buckets. Requires a Bearer token even when the DoH endpoint is public. |
+| `/metrics?minutes=60` | Private JSON for this isolate, 15 or 60 minute buckets. Requires a Bearer token even when the DoH endpoint is public. Add `&scope=global` for [optional Analytics Engine reports](docs/MONITORING.md) across isolates. |
 
 ### Reading `/health`
 

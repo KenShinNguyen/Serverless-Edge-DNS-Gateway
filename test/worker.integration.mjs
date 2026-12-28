@@ -90,6 +90,9 @@ test('bundled Worker serves the compiled snapshot and routes DoH', { timeout: 60
   assert.equal(metrics.totals.queries, 4);
   assert.equal(metrics.totals.blocked, 3);
   assert.equal(metrics.series.length, 15);
+  assert.equal(metrics.global_enabled, false);
+  assert.equal(metrics.rules_io.r2_reads, metrics.cache.misses + 1);
+  assert.equal(metrics.rules_io.shard_followers, 0);
 
   // No fail-open profile is bound here. An outage must not use a public DNS server.
   if (config.vars.GATEWAY_CIRCUIT_BREAKER === 'true') {

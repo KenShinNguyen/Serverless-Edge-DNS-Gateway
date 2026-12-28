@@ -461,3 +461,21 @@ test('an open circuit is reported as the fail-open reason', async t => {
   }
   assert.deepEqual(logs.at(-1).reasons, [{ location: 'primary', reason: 'circuit_open' }]);
 });
+
+test('Gateway plan reuses validated locations but never keeps a rotated profile or a disabled route', async () => {
+  const { IsolateState } = await import('../src/state.ts');
+  const state = new IsolateState();
+  const env = { ...GATEWAY_ENV };
+  const first = state.gateway(env);
+  assert.equal(state.gateway({ ...env }), first);
+  assert.equal(first.locations.length, 2);
+  assert.equal(first.failOpen, PROFILE);
+  env.UPSTREAM_FALLBACK = PRIMARY;
+  assert.equal(state.gateway(env).locations.length, 1);
+  env.GATEWAY_FAIL_OPEN_UPSTREAM = 'https://dns.nextdns.io/def456';
+  assert.equal(state.gateway(env).failOpen, env.GATEWAY_FAIL_OPEN_UPSTREAM);
+  env.GATEWAY_FAIL_OPEN = 'false';
+  assert.equal(state.gateway(env).failOpen, undefined);
+  env.UPSTREAM_PRIMARY = 'https://example.org/dns-query';
+  assert.equal(state.gateway(env).locations.length, 0);
+});

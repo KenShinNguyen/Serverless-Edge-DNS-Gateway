@@ -7,12 +7,13 @@ Trang đăng nhập là tài nguyên tĩnh công khai. Trình duyệt gửi toke
 ## Đọc số liệu
 
 - Chọn **15 phút** hoặc **60 phút** và nhấn **Làm mới** để xem tình hình mới nhất. Chọn một cột để xem số truy vấn và số bị chặn trong phút đó. Mỗi lần tải số liệu dùng một request Worker. Trang không tự động gọi API theo lịch.
-- Mỗi phản hồi là thống kê của **một isolate**. Cloudflare có thể chọn isolate khác sau mỗi lần đọc. Cửa sổ tính cả phút hiện tại và đặt lại khi isolate khởi động lại. Mốc đầu tiên trên trang là phút có truy vấn đầu tiên của isolate. Không suy ra lưu lượng toàn tài khoản từ các số này.
+- Ở chế độ mặc định **Phiên hiện tại**, mỗi phản hồi là thống kê của **một isolate**. Cloudflare có thể chọn isolate khác sau mỗi lần đọc. Cửa sổ tính cả phút hiện tại và đặt lại khi isolate khởi động lại. Mốc đầu tiên trên trang là phút có truy vấn đầu tiên của isolate. Không suy ra lưu lượng toàn tài khoản từ các số này.
 - **Truy vấn** tính các yêu cầu DNS chuẩn đã được Worker xử lý, bao gồm truy vấn DoH của healthcheck. Không tính lỗi xác thực, truy vấn sai định dạng, OPTIONS, thao tác đọc `/health` hay `/metrics`.
 - **Chặn tại edge** gồm tên miền bị lọc, tên miền nội bộ và loại truy vấn bị tắt. Tỷ lệ bằng số bị chặn chia cho tổng truy vấn. Không suy đoán hành động chặn của Gateway hoặc NextDNS từ IP trả về.
-- **Độ trễ** đo từ lúc Worker nhận xử lý DoH đến khi tạo phản hồi. Có tính thời gian đọc R2 và chờ upstream, không tính đường truyền giữa thiết bị và Worker. P50 và P95 là cận trên của khoảng đo tương ứng. Truy vấn trả lời tại chỗ có thể hiện 0 ms do độ phân giải đồng hồ Workers. Dấu gạch ngang nghĩa là chưa đủ dữ liệu.
+- **Độ trễ** đo từ lúc Worker nhận xử lý DoH đến khi tạo phản hồi. Có tính thời gian đọc R2 và chờ upstream, không tính đường truyền giữa thiết bị và Worker. Ở chế độ từng phiên, P50 và P95 là cận trên của khoảng đo tương ứng. Truy vấn trả lời tại chỗ có thể hiện 0 ms do độ phân giải đồng hồ Workers. Dấu gạch ngang nghĩa là chưa đủ dữ liệu.
 - **Lượt thử lỗi** tính các lần gọi Gateway lỗi hoặc trả về SERVFAIL có thể thử lại. Một truy vấn có thể gặp hai lỗi rồi vẫn thành công. Circuit đang mở bỏ qua lần gọi nên không tính thêm lỗi. **SERVFAIL** đếm phản hồi DNS có mã 2 đến client. **Fail-open** đếm phản hồi do NextDNS dự phòng trả về sau khi Gateway lỗi, không tính định tuyến NextDNS theo tên miền.
 - **Cache quy tắc** tính từ lúc isolate khởi động. Hit rate là `hits / (hits + misses)` của Cache API khi đọc bộ quy tắc. Các lần đọc trực tiếp từ RAM và chỉ mục nhúng không tăng số đếm. Đây là cache quy tắc, không đo cache câu trả lời DNS của thiết bị.
+- **Lượt đọc R2** (`rules_io.r2_reads`) đếm số lần thử đọc quy tắc từ R2, kể cả lần đọc lỗi hoặc do kiểm tra sức khoẻ. **Dùng chung lượt tải** (`rules_io.shard_followers`) đếm số truy vấn gặp một phần bộ lọc đang được tải trong cùng isolate. Nếu lượt tải đầu bị gián đoạn hoặc quá chậm, truy vấn sau có thể tự đọc lại. Vì vậy số này không đo trực tiếp số lượt đọc tiết kiệm được.
 
 ## Tổng hợp nhiều isolate (tuỳ chọn)
 
@@ -26,7 +27,22 @@ Mặc định không ghi số liệu vào R2, không tạo dataset và không xu
 
 Khi bật, mỗi truy vấn được tính gửi một điểm dữ liệu gồm năm số theo thứ tự thời gian xử lý (ms), cờ chặn tại edge, số lần Gateway lỗi, cờ fail-open và cờ SERVFAIL. Không gửi tên miền, IP, token, URL hoặc nội dung DNS. Analytics Engine gắn thời gian ghi. Kiểm tra [hạn mức dùng chung của tài khoản](https://developers.cloudflare.com/analytics/analytics-engine/pricing/) trước khi bật. Thống kê cục bộ vẫn chạy nếu ghi thất bại.
 
-Có thể dùng [SQL API của Cloudflare](https://developers.cloudflare.com/analytics/analytics-engine/get-started/) để tổng hợp 24 giờ qua với trọng số lấy mẫu. Dashboard trong repo vẫn chỉ hiển thị dữ liệu cục bộ. Không nhập API token Cloudflare vào dashboard.
+### Bật chế độ Toàn hệ thống
+
+Đặt `DOH_ACCESS_TOKEN` cho quản trị và `DOH_TOKEN` cho thiết bị thành hai giá trị khác nhau. Tạo API token riêng với quyền **Account → Account Analytics → Read** chỉ cho tài khoản chứa dataset. Không dùng token triển khai. Tại thư mục repo, chạy từng lệnh và nhập giá trị khi Wrangler yêu cầu. Không đưa token Cloudflare vào Git, dashboard DNS hoặc tin nhắn.
+
+```sh
+npx wrangler secret put DNS_ANALYTICS_ACCOUNT_ID
+npx wrangler secret put DNS_ANALYTICS_READ_TOKEN
+```
+
+Lệnh đầu nhận Account ID gồm 32 ký tự thập lục phân, lệnh sau nhận API token chỉ đọc. Đăng nhập lại bằng `DOH_ACCESS_TOKEN`. Khi có đủ cấu hình, `/metrics` trả về `global_enabled: true` và menu phạm vi có thêm **Toàn hệ thống**. Có thể gọi trực tiếp `/metrics?scope=global&minutes=15` hoặc thay `15` bằng `60` với cùng Bearer token. HTTP 503 cho biết chưa đủ cấu hình, HTTP 502 cho biết Worker không đọc được báo cáo.
+
+Báo cáo bao gồm các phút đã kết thúc của tất cả phiên ghi vào `edge_dns_metrics`. Số liệu có thể đến trễ và được ước tính theo trọng số lấy mẫu. P50 và P95 tính trên toàn khoảng thời gian. Thống kê cache, R2, trạng thái Gateway và chi tiết lý do chặn chỉ có ở **Phiên hiện tại**. Mỗi lượt tải báo cáo mới dùng tối đa hai truy vấn SQL. Trong cùng một phút, mỗi isolate dùng lại báo cáo đã tải thành công cho cùng tài khoản và cùng khoảng thời gian.
+
+### Truy vấn trực tiếp
+
+Có thể dùng [SQL API của Cloudflare](https://developers.cloudflare.com/analytics/analytics-engine/get-started/) để tổng hợp 24 giờ qua với trọng số lấy mẫu.
 
 ```sql
 SELECT

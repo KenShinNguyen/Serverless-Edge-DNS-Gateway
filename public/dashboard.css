@@ -57,3 +57,7 @@ dd{font-weight:650;text-align:right}
 .foot{font-size:13px}
 @media(max-width:850px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.details{grid-template-columns:1fr}article{padding:16px}.top{gap:16px}}
 @media(max-width:560px){.route{display:none}main{padding:22px 0}form{padding:24px}.cards,.details{gap:10px}.cards article{padding:13px}.cards small{font-size:12px}.cards h2{font-size:13px}#chart{gap:1px;height:150px}.axis{font-size:11px}.legend{font-size:12px}strong{font-size:23px}nav{height:60px}}
+
+.tools{flex-wrap:wrap}
+.details:has(#cache-panel[hidden]){grid-template-columns:1fr}
+@media(max-width:560px){.tools{gap:7px}.tools select,.tools button{font-size:13px;padding:9px}}

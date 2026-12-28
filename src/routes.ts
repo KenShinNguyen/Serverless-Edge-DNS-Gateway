@@ -5,6 +5,7 @@ import type { Config } from './config.ts';
 import { ECS_PREFIX_V4, ECS_PREFIX_V6 } from './dns-rewrite.ts';
 import { gatewayFailOpen, gatewayRequired, isGatewayLocation } from './gateway-mode.ts';
 import { circuitHealth, maskUpstream } from './resolver.ts';
+import { globalMetricsEnabled } from './global-metrics.ts';
 import type { RequestContext } from './state.ts';
 
 export async function handleHealth(request: Request, ctx: RequestContext, authorized: boolean): Promise<Response> {
@@ -194,22 +195,37 @@ export async function handleAppleProfile(request: Request, config: Config): Prom
   });
 }
 
-// Read only. Opening the dashboard must not warm the cache or trigger an upstream query.
-export function handleMetrics(request: Request, ctx: RequestContext, authorized: boolean): Response {
+// Reading a report never issues a DNS query or touches the rule cache.
+export async function handleMetrics(request: Request, ctx: RequestContext, authorized: boolean): Promise<Response> {
   const headers = { 'Cache-Control': 'private, no-store', 'Vary': 'Authorization' };
   if (!authorized) return new Response('Unauthorized', { status: 401, headers });
   if (request.method !== 'GET') return new Response('Method Not Allowed', {
     status: 405, headers: { ...headers, Allow: 'GET' }
   });
-  const minutes = new URL(request.url).searchParams.get('minutes') ?? '60';
+  const params = new URL(request.url).searchParams;
+  const scope = params.get('scope') ?? 'isolate';
+  if (scope !== 'isolate' && scope !== 'global') return new Response('Invalid scope', { status: 400, headers });
+  const minutes = params.get('minutes') ?? '60';
   if (minutes !== '15' && minutes !== '60') return new Response('Expected 15 or 60 minutes', { status: 400, headers });
   const { state, env } = ctx;
+  const window = minutes === '15' ? 15 : 60;
+  const enabled = globalMetricsEnabled(env);
+  if (scope === 'global') {
+    if (!enabled) return new Response('Global metrics disabled', { status: 503, headers });
+    try {
+      return Response.json(await state.globalMetrics.snapshot(env, window, Date.now()), { headers });
+    } catch {
+      return new Response('Analytics unavailable', { status: 502, headers });
+    }
+  }
   const rules = state.rules.getHealth();
   return Response.json({
-    ...state.metrics.snapshot(minutes === '15' ? 15 : 60, Date.now()),
+    ...state.metrics.snapshot(window, Date.now()),
+    global_enabled: enabled,
     runtime: env.CF_PAGES ? 'pages' : 'worker',
     rules: { status: rules.status, count: rules.ruleCount, shards_loaded: rules.shardsLoaded },
     cache: state.rules.getCacheStats(),
+    rules_io: state.rules.getIoStats(),
     circuits: {
       primary: circuitHealth(ctx, env.UPSTREAM_PRIMARY),
       fallback: circuitHealth(ctx, env.UPSTREAM_FALLBACK)

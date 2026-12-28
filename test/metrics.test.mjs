@@ -110,3 +110,77 @@ test('metrics reads do not fetch rules and an unavailable optional exporter cann
   assert.equal(info.totals.type, 1);
   assert.equal(reads, 0);
 });
+
+const analyticsEnv = {
+  DOH_ACCESS_TOKEN: 'admin', DOH_TOKEN: 'device', DNS_ANALYTICS_ACCOUNT_ID: 'a'.repeat(32),
+  DNS_ANALYTICS_READ_TOKEN: 'analytics-secret', DNS_ANALYTICS: { writeDataPoint() {} }
+};
+
+test('global reports need separate secrets and accept only fixed windows', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected network'); });
+  for (const change of [{ DOH_TOKEN: 'admin' }, { DOH_TOKEN: '' }, { DNS_ANALYTICS: undefined },
+                        { DNS_ANALYTICS_ACCOUNT_ID: 'invalid' }, { DNS_ANALYTICS_READ_TOKEN: '' }]) {
+    const send = await setup({ ...analyticsEnv, ...change });
+    assert.equal((await send('/metrics?scope=global', 'admin')).status, 503);
+    assert.equal((await (await send('/metrics', 'admin')).json()).global_enabled, false);
+  }
+  const send = await setup(analyticsEnv);
+  assert.equal((await send('/metrics?scope=global', 'device')).status, 401);
+  assert.equal((await send('/metrics?scope=other', 'admin')).status, 400);
+  assert.equal((await send('/metrics?scope=global&minutes=3', 'admin')).status, 400);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('global reports use weighted SQL, fill gaps and reuse only complete windows', async t => {
+  let now = 1234 * 60000 + 15999;
+  t.mock.method(Date, 'now', () => now);
+  const send = await setup(analyticsEnv);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    calls.push({url, opts});
+    if (opts.body.includes('quantileExactWeighted')) return Response.json({ data: [{ p50: 12, p95: 42 }] });
+    return Response.json({data: [{ bucket: String((Math.floor(now / 60000) - 1) * 60), queries: '10',
+      blocked: 3, duration_ms: 220, gateway_errors: '2', fail_open: '1', servfail: 0 }]});
+  });
+  const report = () => send('/metrics?minutes=15&scope=global', 'admin');
+  const res = await report();
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('cache-control'), /no-store/);
+  const data = await res.json();
+  assert.equal(data.scope, 'global');
+  assert.equal(data.series.length, 15);
+  assert.equal(data.series[0].queries, 0);
+  assert.equal(data.series[14].queries, 10);
+  assert.equal(data.totals.blocked, 3);
+  assert.deepEqual(data.latency_ms, {mean: 22, p50: 12, p95: 42});
+  assert.doesNotMatch(JSON.stringify(data), /secret|device|admin|api.cloudflare.com/);
+  assert.equal((await report()).status, 200);
+  assert.equal(calls.length, 2);
+  for (const { url, opts } of calls) {
+    assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/' + 'a'.repeat(32) + '/analytics_engine/sql');
+    assert.equal(opts.headers.Authorization, 'Bearer analytics-secret');
+    assert.equal(opts.redirect, 'manual');
+    assert.match(opts.body, /_sample_interval/);
+    assert.match(opts.body, /FROM edge_dns_metrics WHERE timestamp >= toDateTime\(73140\) AND timestamp < toDateTime\(74040\)/);
+  }
+  now += 60000;
+  await report();
+  assert.equal(calls.length, 4);
+});
+
+test('empty global data, API failures and malformed results never substitute local counts', async t => {
+  const replies = [new Response('sensitive', {status: 403}), Response.json({data:[{bucket:'invalid'}]}), Response.json({data:[]})];
+  t.mock.method(globalThis, 'fetch', async () => replies.shift());
+  const send = await setup(analyticsEnv);
+  const read = () => send('/metrics?scope=global', 'admin');
+  for (let i = 0; i < 2; i++) {
+    const res = await read();
+    assert.equal(res.status, 502);
+    assert.equal(await res.text(), 'Analytics unavailable');
+  }
+  const data = await (await read()).json();
+  assert.equal(data.scope, 'global');
+  assert.equal(data.totals.queries, 0);
+  assert.equal(data.latency_ms, null);
+  assert.equal((await send('/metrics', 'admin')).status, 200);
+});
