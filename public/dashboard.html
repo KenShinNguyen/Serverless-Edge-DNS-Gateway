@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Giám sát DNS · Edge DNS</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header><nav>
+    <a href="/" class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path fill="currentColor" d="M18 1 33 7v11q0 9-15 17Q3 27 3 18V7Z"/><path d="M8 18h5l3-7 4 13 3-6h5" stroke="white" fill="none" stroke-width="2.4" stroke-linejoin="round"/></svg>Edge DNS</a>
+    <span class="route">Giám sát</span>
+    <button id="logout" hidden>Đăng xuất</button>
+  </nav></header>
+  <main>
+    <section id="login">
+      <div class="cover">
+        <svg viewBox="0 0 500 146" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+          <defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#437972"/></pattern></defs>
+          <rect width="500" height="146" fill="url(#grid)"/>
+          <path d="M-10 100C70 100 100 40 161 62S237 125 312 83 416 16 510 65" fill="none" stroke="#538c84" stroke-width="2"/>
+          <path d="M-10 73C44 64 69 29 129 61S252 131 306 72 380 40 428 78 466 94 510 82" fill="none" stroke="#83f0c7" stroke-width="3"/>
+          <g fill="#83f0c7" stroke="#123d3c" stroke-width="4"><circle cx="129" cy="61" r="7"/><circle cx="306" cy="72" r="7"/><circle cx="428" cy="78" r="7"/></g>
+        </svg>
+      </div>
+      <form id="access" autocomplete="off">
+        <h1>Giám sát DNS</h1>
+        <p>Xem lưu lượng, độ trễ và tình trạng Gateway của phiên Worker đang trả lời.</p>
+        <label for="token">Token truy cập</label>
+        <input id="token" type="password" required autocomplete="off" placeholder="DOH_ACCESS_TOKEN" spellcheck="false">
+        <button class="primary">Xem số liệu</button>
+        <small>Token chỉ được giữ trong bộ nhớ của trang.</small>
+      </form>
+    </section>
+    <p id="notice" role="alert" hidden></p>
+    <section id="report" hidden>
+      <div class="top">
+        <div><h1>Tổng quan DNS</h1><p id="scope"></p></div>
+        <div class="tools">
+          <select id="minutes" aria-label="Khoảng thời gian"><option value="15">15 phút qua</option><option value="60" selected>60 phút qua</option></select>
+          <button id="refresh" class="primary">Làm mới</button>
+        </div>
+      </div>
+      <div class="cards">
+        <article><h2>Truy vấn</h2><strong id="queries"></strong><small>DoH hợp lệ</small></article>
+        <article><h2>Chặn tại edge</h2><strong id="rate"></strong><small id="blocked"></small></article>
+        <article><h2>Độ trễ trung bình</h2><strong id="mean"></strong><small id="percentiles"></small></article>
+        <article><h2>Fail-open</h2><strong id="failopen"></strong><small>Trả lời qua NextDNS dự phòng</small></article>
+      </div>
+      <article class="plot">
+        <div class="top"><h2>Lưu lượng mỗi phút</h2><div class="legend"><b id="peak"></b><span>Truy vấn khác</span><span>Chặn tại edge</span></div></div>
+        <div id="chart" role="group" aria-label="Truy vấn theo phút"></div>
+        <div class="axis"><span id="from"></span><span id="point" aria-live="polite"></span><span id="to"></span></div>
+      </article>
+      <div class="details">
+        <article><h2>Chặn tại edge</h2><dl id="blocks"></dl></article>
+        <article><h2>Gateway và DNS</h2><dl id="gateway"></dl></article>
+        <article><h2>Cache quy tắc</h2><dl id="cache"></dl><small>Tính từ lúc phiên khởi động</small></article>
+      </div>
+      <p class="foot">Số liệu thuộc một phiên xử lý (isolate). Khi làm mới, Cloudflare có thể chọn phiên khác. P50 và P95 là cận trên của khoảng đo. Độ trễ tính tại Worker, gồm cả truy vấn chặn tại chỗ.</p>
+    </section>
+  </main>
+</body>
+</html>

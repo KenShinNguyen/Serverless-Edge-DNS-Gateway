@@ -3,7 +3,7 @@
 import { loadConfig, type Config, type Env } from './config.ts';
 import { handleDNSQuery } from './doh.ts';
 import { hasBearerToken, tokenMatches } from './gateway-mode.ts';
-import { handleAppleProfile, handleDebug, handleHealth } from './routes.ts';
+import { handleAppleProfile, handleDebug, handleHealth, handleMetrics } from './routes.ts';
 import { IsolateState, type RequestContext } from './state.ts';
 
 const state = new IsolateState();
@@ -20,6 +20,7 @@ async function handleRequest(request: Request, ctx: RequestContext): Promise<Res
 
   const bearerToken = env.DOH_ACCESS_TOKEN || config.dohToken;
   const authorized = !bearerToken || hasBearerToken(request, bearerToken);
+  if (path === '/metrics') return handleMetrics(request, ctx, !!bearerToken && authorized);
   if (path === '/health') return handleHealth(request, ctx, authorized);
 
   // Keep path-token clients working and accept Bearer on the canonical DoH route.

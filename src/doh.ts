@@ -65,6 +65,10 @@ export function dnsHeaders(cors: HeaderMap, body: ArrayBuffer | number | null, e
   };
 }
 
+function isServfail(data: ArrayBuffer): boolean {
+  return (new Uint8Array(data)[3] & 0x0f) === 2;
+}
+
 function isBlockedType(config: Config, qtype: number | null): boolean {
   const { ANY, AAAA, PTR, HTTPS } = config.blockTypes;
   return (ANY && qtype === 255) || (AAAA && qtype === 28) || (PTR && qtype === 12) || (HTTPS && qtype === 65);
@@ -122,10 +126,12 @@ async function applyDomainPolicy(
   // Dedicated no-ECS resolver — send the original query to avoid leaking ECS.
   if (!gatewayMode && matchesSuffix(geoBypassDomains, domain)) {
     const bypass = await forwardGeoBypass(query, config, deadline);
+    ctx.servfail = isServfail(bypass.data);
     return new Response(bypass.data, { headers: dnsHeaders(cors, bypass.data, { 'X-Upstream': bypass.upstream }) });
   }
 
   if (config.blockPrivateTld && matchesSuffix(privateTlds, domain)) {
+    ctx.block = 'private';
     return local(buildNxdomain(query), 'X-Blocked-Private', domain);
   }
 
@@ -135,6 +141,7 @@ async function applyDomainPolicy(
   const decision = await state.rules.evaluate(domain, env.RULES_BUCKET, ctx);
   const rulesMissing = state.rules.getLoadedVersion() === null || decision === 'UNAVAILABLE';
   if (decision === 'BLOCK' || (rulesMissing && matchesSuffix(fallbackBlocklist, domain))) {
+    ctx.block = 'domain';
     return local(buildNxdomain(query), 'X-Blocked', domain);
   }
 
@@ -146,6 +153,7 @@ async function applyDomainPolicy(
     try {
       const data = await forwardQuery(query, config.upstreams.nextDns, true, deadline);
       if (retryableServfail(data)) throw new Error('DNS SERVFAIL');
+      ctx.servfail = isServfail(data);
       return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': 'NextDNS' }) });
     } catch (error) {
       state.lastNextDnsFailure = {
@@ -168,6 +176,7 @@ async function applyDomainPolicy(
   try {
     const answer = await resolveQuery(rewriteQname(query, target), clientIP, target, ctx, deadline);
     const redirected = buildRedirectResponse(query, answer.data, target);
+    ctx.servfail = isServfail(redirected);
     return new Response(redirected, {
       headers: dnsHeaders(cors, redirected, {
         'X-Redirected': `${domain} -> ${target}`,
@@ -180,6 +189,7 @@ async function applyDomainPolicy(
 }
 
 export async function handleDNSQuery(request: Request, ctx: RequestContext): Promise<Response> {
+  const start = Date.now();
   const { config } = ctx;
   const clientIP = request.headers.get('CF-Connecting-IP') || 'unknown';
   // CORS is opt-in (env CORS_ORIGIN); native browser/OS DoH never needs it
@@ -208,11 +218,19 @@ export async function handleDNSQuery(request: Request, ctx: RequestContext): Pro
   if ((head[2] & 0x78) !== 0) {
     return new Response(buildNotimp(query), { headers: dnsHeaders(cors, null) });
   }
+  const response = await answerQuestion(query, clientIP, cors, ctx);
+  ctx.state.metrics.record(ctx, start, Date.now(), ctx.env.DNS_ANALYTICS);
+  return response;
+}
+
+async function answerQuestion(query: ArrayBuffer, clientIP: string, cors: HeaderMap, ctx: RequestContext): Promise<Response> {
+  const { config } = ctx;
   const deadline = Date.now() + DNS_DEADLINE_MS;
 
   // Block unwanted query types early to save upstream requests
   const qtype = extractQtype(query);
   if (isBlockedType(config, qtype)) {
+    ctx.block = 'type';
     return new Response(buildNodata(query), {
       headers: dnsHeaders(cors, LOCAL_RESPONSE_TTL, { 'X-Blocked-Type': String(qtype) })
     });
@@ -227,6 +245,7 @@ export async function handleDNSQuery(request: Request, ctx: RequestContext): Pro
     // X-Upstream cho biết câu trả lời đến từ đâu (Gateway, Gateway-Fallback,
     // NextDNS-FailOpen, ...). Thiếu nó thì fail-open trông y hệt Gateway.
     const { data, upstream } = await resolveQuery(query, clientIP, domain, ctx, deadline);
+    ctx.servfail = isServfail(data);
     return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': upstream }) });
   } catch {
     return new Response('Upstream error', { status: 502, headers: cors });

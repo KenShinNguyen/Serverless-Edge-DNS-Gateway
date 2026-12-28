@@ -5,6 +5,7 @@ import type { GatewayEnv } from './gateway-mode.ts';
 
 export interface Env extends GatewayEnv {
   RULES_BUCKET?: R2Bucket;
+  DNS_ANALYTICS?: AnalyticsEngineDataset;
   UPSTREAM_ECS?: string;
   UPSTREAM_ECS_FALLBACK?: string;
   UPSTREAM_GEO_BYPASS?: string;

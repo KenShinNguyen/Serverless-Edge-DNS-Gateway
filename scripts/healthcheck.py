@@ -153,6 +153,30 @@ def deployed_worker(base, token):
         raise ValueError(f"Deployed Worker is not ready with R2 rules ({readiness(status)})")
     edge_probes(base, token, gateway_required=status.get("gateway_required") is True)
     print(f"Verified Worker version {expected[:12]} with R2 rules")
+    dashboard_probe(base, token)
+
+
+def dashboard_probe(base, token):
+    page, headers = request(base + "/dashboard")
+    if headers.get_content_type() != "text/html" or b'/dashboard.js' not in page:
+        raise ValueError("Expected the DNS dashboard asset")
+    try:
+        request(base + "/metrics")
+    except HTTPError as error:
+        if error.code != 401:
+            raise
+    else:
+        raise DeploymentConfigurationError("Metrics must reject anonymous requests")
+    if token:
+        body, headers = request(base + "/metrics?minutes=15", token)
+        if headers.get_content_type() != "application/json" or "no-store" not in headers.get("Cache-Control", ""):
+            raise ValueError("Expected uncached metrics JSON")
+        data = json.loads(body)
+        # The dashboard may reach another isolate. A zero count is valid.
+        if (not isinstance(data, dict) or data.get("scope") != "isolate"
+                or not isinstance(data.get("series"), list) or len(data["series"]) != 15):
+            raise ValueError("Unexpected metrics scope or time window")
+    print("Verified dashboard and metrics access policy")
 
 
 def edge_probes(base, token, *, gateway_required=False):
@@ -279,7 +303,7 @@ def main():
             return 0
         except HTTPError as error:
             target = urlsplit(error.url)
-            route = "Worker /health" if target.path == "/health" else (
+            route = f"Worker {target.path}" if target.path in ("/health", "/dashboard", "/metrics") else (
                 "Worker /dns-query" if endpoint and target.hostname == endpoint.hostname else "Gateway /dns-query"
             )
             print(f"Attempt {attempt}: {mode}: {route} returned HTTP {error.code}", flush=True)

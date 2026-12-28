@@ -167,6 +167,7 @@ export async function resolveQuery(
         data = await forwardQuery(query, location, true, gatewayDeadline);
       } catch (error) {
         circuit?.finish(ticket, !(error instanceof NonRetryableUpstreamError));
+        ctx.gatewayErrors = (ctx.gatewayErrors ?? 0) + 1;
         recordGatewayFailure(state, location, error);
         if (error instanceof NonRetryableUpstreamError) {
           console.error(JSON.stringify({ event: 'gateway_rejected', location: role, reason: failureReason(error) }));
@@ -178,12 +179,14 @@ export async function resolveQuery(
       // Even a SERVFAIL may be specific to this domain. The endpoint replied.
       circuit?.finish(ticket, false);
       if (!retryableServfail(data)) return { data, upstream: label };
+      ctx.gatewayErrors = (ctx.gatewayErrors ?? 0) + 1;
       recordGatewayFailure(state, location, new Error('DNS SERVFAIL'));
       reasons.push({ location: role, reason: 'SERVFAIL' });
     }
     if (failOpen) {
       try {
         const data = await forwardQuery(query, failOpen, true, deadline);
+        ctx.failOpen = true;
         state.gatewayFailOpenCount++;
         console.warn(JSON.stringify({ event: 'gateway_fail_open', reasons }));
         return { data, upstream: 'NextDNS-FailOpen' };
