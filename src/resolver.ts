@@ -145,6 +145,7 @@ export async function resolveQuery(
     // biết fail-open xảy ra do timeout, HTTP lỗi, SERVFAIL hay circuit đang mở.
     const reasons: Array<{ location: string; reason: string }> = [];
     for (const { url: location, origin, label, role } of locations) {
+      if (ctx.discarded) break;
       if (Date.now() >= gatewayDeadline) {
         reasons.push({ location: role, reason: 'deadline' });
         break;
@@ -176,6 +177,8 @@ export async function resolveQuery(
       recordGatewayFailure(state, location, new Error('DNS SERVFAIL'));
       reasons.push({ location: role, reason: 'SERVFAIL' });
     }
+    // Nobody waits for this answer: do not try, count or log further resolvers.
+    if (ctx.discarded) return { data: buildServfail(query), upstream: 'Discarded' };
     if (failOpen) {
       try {
         const data = await forwardQuery(query, failOpen, true, deadline);

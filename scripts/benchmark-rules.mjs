@@ -31,13 +31,21 @@ export default { async fetch(request, env, ctx) {
   return new Response('ok');
 } };`;
 
-const mf = new Miniflare(await convertV4MiniflareOptions({
-  workers: [{
-    modules: [{ type: 'ESModule', path: 'main.js', contents: main }, source('rules-engine.ts'), source('rules-binary-format.ts')],
-    compatibilityDate: '2026-11-20',
-    r2Buckets: Object.keys(variants)
-  }]
-}));
+// The manifest has one fixed cache key, so every variant needs its own edge cache.
+let mf;
+async function start(name, metadata) {
+  mf = new Miniflare(await convertV4MiniflareOptions({
+    workers: [{
+      modules: [{ type: 'ESModule', path: 'main.js', contents: main }, source('rules-engine.ts'), source('rules-binary-format.ts')],
+      compatibilityDate: '2026-11-20',
+      r2Buckets: [name]
+    }]
+  }));
+  const bucket = await mf.getR2Bucket(name);
+  await bucket.put(manifest.key, readFileSync('dist/rules/' + manifest.object));
+  await bucket.put(`compiled/shards-${manifest.sha256}.bin`, readFileSync('dist/rules/' + manifest.shardObject));
+  await bucket.put('compiled/latest.json', JSON.stringify(metadata));
+}
 
 // utime + stime of our workerd children, in ms (USER_HZ is 100 on Linux).
 function workerdCpu() {
@@ -61,18 +69,20 @@ async function load(path, names) {
 }
 
 try {
-  for (const [name, metadata] of Object.entries(variants)) {
-    const bucket = await mf.getR2Bucket(name);
-    await bucket.put(manifest.key, readFileSync('dist/rules/' + manifest.object));
-    await bucket.put(`compiled/shards-${manifest.sha256}.bin`, readFileSync('dist/rules/' + manifest.shardObject));
-    await bucket.put('compiled/latest.json', JSON.stringify(metadata));
-  }
   console.log({ rules: manifest.rules, node: process.version });
   const cases = [
-    ['/noop', 1, 300], ['/whole', 1, 100], ['/sharded', 1, 300], ['/inline', 1, 300],
-    ['/whole', 20, 100], ['/sharded', 20, 100], ['/inline', 20, 100]
+    ['/whole', 1, 100], ['/whole', 20, 100],
+    ['/sharded', 1, 300], ['/sharded', 20, 100],
+    ['/inline', 1, 300], ['/inline', 20, 100], ['/noop', 1, 300]
   ];
+  let current;
   for (const [path, names, samples] of cases) {
+    const variant = path.slice(1);
+    if (variants[variant] && variant !== current) {
+      await mf?.dispose();
+      await start(variant, variants[variant]);
+      current = variant;
+    }
     // Warm the edge cache, then replay identical names for every variant.
     cursor = 0;
     const warmups = path === '/sharded' || path === '/inline' ? Math.ceil(400 / names) : 10;
@@ -91,5 +101,5 @@ try {
     console.log(`${path} queries/isolate=${names} CPU ms/isolate=${cpu.toFixed(2)} wall ms/isolate p50=${percentile(0.5)} p95=${percentile(0.95)}`);
   }
 } finally {
-  await mf.dispose();
+  await mf?.dispose();
 }

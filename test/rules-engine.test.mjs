@@ -155,12 +155,13 @@ for (const operation of ["match", "put", "slow put"]) {
     assert.equal(await manager.evaluate("ads.example", bucket, ctx), "BLOCK");
     if (slow) {
       assert.equal(manager.getHealth().status, "ready");
-      assert.equal(tasks.length, 1);
+      assert.equal(tasks.length, 2);
       assert.equal(await manager.evaluate("ads.example", bucket, ctx), "BLOCK");
       pending.resolve();
     }
     await Promise.all(tasks);
-    assert.equal(failure.mock.callCount(), 1);
+    // Once for the manifest and once for the rules; only the rules are counted.
+    assert.equal(failure.mock.callCount(), 2);
     assert.deepEqual(manager.getCacheStats(), operation === "match"
       ? { hits: 0, misses: 0, read_errors: 1, write_errors: 0 }
       : { hits: 0, misses: 1, read_errors: 0, write_errors: 1 });
@@ -174,10 +175,10 @@ test("consuming the cache response preserves the active table and supports a sec
     if (previous) Object.defineProperty(globalThis, "caches", previous);
     else delete globalThis.caches;
   });
-  let stored;
+  const stored = new Map();
   const cache = {
-    async match() { return stored && new Response(stored); },
-    async put(_key, response) { stored = await response.arrayBuffer(); }
+    async match({ url }) { return stored.has(url) ? new Response(stored.get(url)) : undefined; },
+    async put({ url }, response) { stored.set(url, await response.arrayBuffer()); }
   };
   Object.defineProperty(globalThis, "caches", { configurable: true, value: { default: cache } });
   const bucket = await makeRulesBucket({ block: ["ads.example"], allow: ["good.ads.example"] });
@@ -194,5 +195,5 @@ test("consuming the cache response preserves the active table and supports a sec
       hits: Number(hit), misses: Number(!hit), read_errors: 0, write_errors: 0
     });
   }
-  assert.equal(reads.mock.calls.filter(c => c.arguments[0].endsWith(".bin")).length, 1);
+  assert.deepEqual(reads.mock.calls.map(c => c.arguments[0].replace(/-\w+/, "")), ["compiled/latest.json", "compiled/rules.bin"]);
 });

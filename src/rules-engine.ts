@@ -138,6 +138,11 @@ interface ShardedRules {
 
 const REVALIDATE_MS = 5 * 60 * 1000;
 const ERROR_COOLDOWN_MS = 60 * 1000;
+// How long the edge cache keeps latest.json for new isolates. An isolate that
+// starts from the cached copy checks R2 again after the same time, so a new
+// snapshot or a rollback still arrives within REVALIDATE_MS.
+const MANIFEST_CACHE_MS = 60 * 1000;
+const MANIFEST_CACHE_URL = "https://r2-rules.internal/compiled/latest.json";
 // Request chờ lần nạp lạnh của request khác: kiểm tra mỗi COLD_POLL_MS, tối đa
 // COLD_WAIT_MS rồi trả PASS (blocklist dự phòng nhúng sẵn và Gateway vẫn lọc).
 const COLD_POLL_MS = 10;
@@ -166,7 +171,7 @@ export class RuleSnapshotManager {
   // Count rule cache lookups only. A manifest refresh may need no lookup.
   private readonly cacheStats = { hits: 0, misses: 0, read_errors: 0, write_errors: 0 };
 
-  private readonly io = { r2_reads: 0, shard_followers: 0 };
+  private readonly io = { r2_reads: 0, shard_followers: 0, manifest_cache_hits: 0 };
 
   public getIoStats() {
     return { ...this.io };
@@ -217,6 +222,18 @@ export class RuleSnapshotManager {
     return this.lookup(qname, bucket, ctx, deadline);
   }
 
+  /** Whether evaluate() has to wait for R2 or the edge cache before it can answer. */
+  public mustLoad(qname: string, bucket: R2Bucket | undefined): boolean {
+    if (!bucket || !qname) return false;
+    const now = Date.now();
+    if (!this.active) return now >= this.nextCheckAt;
+    const { rules } = this.active;
+    if (rules instanceof ZeroCopyRuleTable) return false;
+    const shard = shardOf(qname);
+    return !rules.tables.has(shard) && !staleTable(this.active, shard) &&
+      now >= (rules.failures.get(shard)?.retryAt ?? 0);
+  }
+
   private async lookup(
     qname: string,
     bucket: R2Bucket | undefined,
@@ -231,8 +248,7 @@ export class RuleSnapshotManager {
     const loaded = state.rules.tables.get(shard);
     if (loaded) return loaded.evaluate(qname);
 
-    const older = state.previous?.rules;
-    const stale = older instanceof ZeroCopyRuleTable ? older : older?.tables.get(shard);
+    const stale = staleTable(state, shard);
     const rules = state.rules;
     if (bucket) {
       // Followers use only their own timers. An old table can answer immediately
@@ -357,6 +373,25 @@ export class RuleSnapshotManager {
 
   private async reloadInternal(bucket: R2Bucket, generation: number, ctx: WaitUntil): Promise<void> {
     try {
+      // Only a new isolate uses the cached manifest, because a query is waiting
+      // for it. A refresh runs in the background and always reads R2.
+      if (!this.active) {
+        const cached = await readCachedManifest();
+        if (generation !== this.loadGeneration) return;
+        if (cached) {
+          try {
+            if (await this.activate(cached, bucket, generation, ctx)) {
+              this.io.manifest_cache_hits++;
+              this.nextCheckAt = Date.now() + MANIFEST_CACHE_MS;
+            }
+            return;
+          } catch {
+            // Damaged, or its objects are gone. R2 has the current manifest.
+            if (generation !== this.loadGeneration) return;
+          }
+        }
+      }
+
       this.io.r2_reads++;
       const manifestObj = await bucket.get("compiled/latest.json");
       // A replacement load owns the state even if this request eventually finishes.
@@ -368,76 +403,88 @@ export class RuleSnapshotManager {
       }
 
       const manifest = (await manifestObj.json()) as Partial<RuleManifest>;
-      const { rules } = manifest;
       if (generation !== this.loadGeneration) return;
-      if (
-        !manifest ||
-        typeof manifest.version !== "string" ||
-        manifest.version.length === 0 ||
-        typeof manifest.key !== "string" ||
-        typeof manifest.sha256 !== "string" ||
-        !SHA256_HEX_RE.test(manifest.sha256) ||
-        manifest.key !== `compiled/rules-${manifest.sha256}.bin` ||
-        typeof rules !== "number" ||
-        !Number.isSafeInteger(rules) ||
-        rules < 0 ||
-        (manifest.shardIndexSha256 != null && !SHA256_HEX_RE.test(manifest.shardIndexSha256))
-      ) {
-        throw new Error("Invalid latest.json schema");
-      }
-
-      // Revalidating the manifest does not reset the age of the rules.
-      const generated = typeof manifest.generatedAt === "string" ? Date.parse(manifest.generatedAt) : NaN;
-      const generatedAtMs = Number.isFinite(generated) ? generated : null;
-      const indexSha256 = manifest.shardIndexSha256 ?? null;
-      if (this.active && this.active.sha256 === manifest.sha256 &&
-          (this.active.rules instanceof ZeroCopyRuleTable || !indexSha256 ||
-            this.active.rules.indexSha256 === indexSha256)) {
-        if (this.active.ruleCount !== rules) {
-          throw new Error(
-            `Rule count mismatch: manifest=${rules}, active=${this.active.ruleCount}`
-          );
-        }
-        // Binary không đổi nhưng manifest có thể đã được publish lại với
-        // metadata mới (publish-r2.mjs làm vậy khi chỉ file nguồn đổi). Cập
-        // nhật metadata để /health không báo source_sha256 cũ.
-        this.active = {
-          ...this.active,
-          generatedAtMs,
-          checkedAtMs: Date.now(),
-          version: manifest.version,
-          sourceSha256: validSourceSha(manifest.sourceSha256) ?? this.active.sourceSha256,
-        };
-        this.lastError = null;
-        this.nextCheckAt = Date.now() + REVALIDATE_MS;
-        return;
-      }
-
-      const nextRules = indexSha256
-        ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, rules, ctx, manifest.shardIndexBase64)
-        : await this.loadVerified(
-          bucket, manifest.key, `rules-${manifest.sha256}`, manifest.sha256, undefined, ctx,
-          (buffer) => buildTable(buffer, rules)
-        );
-      if (generation !== this.loadGeneration) return;
-      this.active = {
-        version: manifest.version,
-        sha256: manifest.sha256,
-        sourceSha256: validSourceSha(manifest.sourceSha256),
-        generatedAtMs,
-        checkedAtMs: Date.now(),
-        ruleCount: rules,
-        rules: nextRules,
-        // One generation is enough; a longer chain would only hold memory.
-        previous: this.active && { ...this.active, previous: null },
-      };
-      this.lastError = null;
-      this.nextCheckAt = Date.now() + REVALIDATE_MS;
+      if (await this.activate(manifest, bucket, generation, ctx)) cacheManifest(manifest, ctx);
     } catch (error) {
       if (generation !== this.loadGeneration) return;
       this.lastError = errorMessage(error);
       this.nextCheckAt = Date.now() + ERROR_COOLDOWN_MS;
     }
+  }
+
+  // Validate a manifest and make its snapshot the active one. Throws when it
+  // cannot be used. Returns false when a newer load has taken over.
+  private async activate(
+    manifest: Partial<RuleManifest>,
+    bucket: R2Bucket,
+    generation: number,
+    ctx: WaitUntil
+  ): Promise<boolean> {
+    const { rules } = manifest;
+    if (
+      !manifest ||
+      typeof manifest.version !== "string" ||
+      manifest.version.length === 0 ||
+      typeof manifest.key !== "string" ||
+      typeof manifest.sha256 !== "string" ||
+      !SHA256_HEX_RE.test(manifest.sha256) ||
+      manifest.key !== `compiled/rules-${manifest.sha256}.bin` ||
+      typeof rules !== "number" ||
+      !Number.isSafeInteger(rules) ||
+      rules < 0 ||
+      (manifest.shardIndexSha256 != null && !SHA256_HEX_RE.test(manifest.shardIndexSha256))
+    ) {
+      throw new Error("Invalid latest.json schema");
+    }
+
+    // Revalidating the manifest does not reset the age of the rules.
+    const generated = typeof manifest.generatedAt === "string" ? Date.parse(manifest.generatedAt) : NaN;
+    const generatedAtMs = Number.isFinite(generated) ? generated : null;
+    const indexSha256 = manifest.shardIndexSha256 ?? null;
+    if (this.active && this.active.sha256 === manifest.sha256 &&
+        (this.active.rules instanceof ZeroCopyRuleTable || !indexSha256 ||
+          this.active.rules.indexSha256 === indexSha256)) {
+      if (this.active.ruleCount !== rules) {
+        throw new Error(
+          `Rule count mismatch: manifest=${rules}, active=${this.active.ruleCount}`
+        );
+      }
+      // Binary không đổi nhưng manifest có thể đã được publish lại với
+      // metadata mới (publish-r2.mjs làm vậy khi chỉ file nguồn đổi). Cập
+      // nhật metadata để /health không báo source_sha256 cũ.
+      this.active = {
+        ...this.active,
+        generatedAtMs,
+        checkedAtMs: Date.now(),
+        version: manifest.version,
+        sourceSha256: validSourceSha(manifest.sourceSha256) ?? this.active.sourceSha256,
+      };
+      this.lastError = null;
+      this.nextCheckAt = Date.now() + REVALIDATE_MS;
+      return true;
+    }
+
+    const nextRules = indexSha256
+      ? await this.loadShardIndex(bucket, manifest.sha256, indexSha256, rules, ctx, manifest.shardIndexBase64)
+      : await this.loadVerified(
+        bucket, manifest.key, `rules-${manifest.sha256}`, manifest.sha256, undefined, ctx,
+        (buffer) => buildTable(buffer, rules)
+      );
+    if (generation !== this.loadGeneration) return false;
+    this.active = {
+      version: manifest.version,
+      sha256: manifest.sha256,
+      sourceSha256: validSourceSha(manifest.sourceSha256),
+      generatedAtMs,
+      checkedAtMs: Date.now(),
+      ruleCount: rules,
+      rules: nextRules,
+      // One generation is enough; a longer chain would only hold memory.
+      previous: this.active && { ...this.active, previous: null },
+    };
+    this.lastError = null;
+    this.nextCheckAt = Date.now() + REVALIDATE_MS;
+    return true;
   }
 
   // Chi phí CPU lúc cold start là thứ giới hạn ở đây: gói Workers Free chỉ cho
@@ -464,11 +511,7 @@ export class RuleSnapshotManager {
     parse: (buffer: ArrayBuffer) => T
   ): Promise<T> {
     const cacheKey = new Request(`https://r2-rules.internal/compiled/${cacheName}.bin`);
-    const cacheStorage =
-      typeof caches !== "undefined"
-        ? (caches as CacheStorage & { default?: Cache })
-        : undefined;
-    const edgeCache = cacheStorage?.default;
+    const edgeCache = defaultCache();
 
     if (edgeCache) {
       let cached: Response | undefined;
@@ -547,6 +590,36 @@ export class RuleSnapshotManager {
     }
     return { key, indexSha256, index, tables, loading: new Map(), failures: new Map() };
   }
+}
+
+// The table of the replaced snapshot that still answers for this shard.
+function staleTable(state: SnapshotState, shard: number): ZeroCopyRuleTable | undefined {
+  const older = state.previous?.rules;
+  return older instanceof ZeroCopyRuleTable ? older : older?.tables.get(shard);
+}
+
+function defaultCache(): Cache | undefined {
+  return typeof caches === "undefined" ? undefined : (caches as CacheStorage & { default?: Cache }).default;
+}
+
+async function readCachedManifest(): Promise<Partial<RuleManifest> | undefined> {
+  try {
+    const cached = await defaultCache()?.match(new Request(MANIFEST_CACHE_URL));
+    return cached && await cached.json();
+  } catch {
+    return undefined; // R2 still has it.
+  }
+}
+
+// Called only with a manifest that has just been validated and activated.
+function cacheManifest(manifest: Partial<RuleManifest>, ctx: WaitUntil): void {
+  try {
+    const write = defaultCache()?.put(
+      new Request(MANIFEST_CACHE_URL),
+      Response.json(manifest, { headers: { "Cache-Control": `public, max-age=${MANIFEST_CACHE_MS / 1000}` } })
+    );
+    if (write) ctx.waitUntil(write.catch(() => {}));
+  } catch { /* The next isolate reads R2. */ }
 }
 
 // Treat a missing or damaged hint like a legacy manifest. Never use its offsets

@@ -37,4 +37,6 @@ export interface RequestContext extends Observation {
   config: Config;
   state: IsolateState;
   waitUntil(promise: Promise<unknown>): void;
+  // Set when a query sent to Gateway early turned out to be answered locally.
+  discarded?: boolean;
 }

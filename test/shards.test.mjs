@@ -325,7 +325,7 @@ test('concurrent cold requests read a single shard, with a separate owner for ea
   assert.equal(await manager.evaluate('earlier.test', bucket, context()), 'ALLOW');
   assert.deepEqual(await Promise.all(requests), Array(32).fill('BLOCK'));
   assert.deepEqual(bucket.reads, ['manifest', 'index', 'shard', 'shard']);
-  assert.deepEqual(manager.getIoStats(), { r2_reads: 4, shard_followers: 31 });
+  assert.deepEqual(manager.getIoStats(), { r2_reads: 4, shard_followers: 31, manifest_cache_hits: 0 });
 });
 
 test('a stalled shard owner can be replaced and its late failure cannot poison the table', async t => {

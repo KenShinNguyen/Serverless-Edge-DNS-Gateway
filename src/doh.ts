@@ -26,7 +26,7 @@ import {
   skipQuestions,
 } from './dns-wire.ts';
 import { gatewayRequired } from './gateway-mode.ts';
-import { forwardGeoBypass, forwardQuery, resolveQuery } from './resolver.ts';
+import { forwardGeoBypass, forwardQuery, resolveQuery, type Answer } from './resolver.ts';
 import type { RequestContext } from './state.ts';
 
 type HeaderMap = Record<string, string>;
@@ -188,6 +188,29 @@ async function applyDomainPolicy(
   }
 }
 
+interface EarlyQuery {
+  ctx: RequestContext;
+  answer: Promise<Answer>;
+}
+
+// In a new isolate the rules for `domain` may still have to come from R2. Ask
+// Gateway at the same time instead of after it, so the client waits for the
+// slower of the two and not for their sum. The rules still decide: a blocked
+// name gets the local answer and the Gateway reply is dropped. Gateway mode
+// only, so no public resolver ever sees a name the rules would have blocked.
+function startEarly(query: ArrayBuffer, domain: string, clientIP: string, ctx: RequestContext, deadline: number): EarlyQuery | null {
+  const { env, config, state } = ctx;
+  if (!gatewayRequired(env) || !state.rules.mustLoad(domain, env.RULES_BUCKET)) return null;
+  // Names that do not go to Gateway, or that are almost certainly blocked.
+  if ((config.blockPrivateTld && matchesSuffix(privateTlds, domain)) || matchesSuffix(fallbackBlocklist, domain) ||
+      (config.upstreams.nextDns && matchesSuffix(config.nextDnsDomains, domain))) return null;
+  // Its own context: a dropped query must not add to this request's metrics.
+  const own = { ...ctx };
+  const answer = resolveQuery(query, clientIP, domain, own, deadline);
+  answer.catch(() => {}); // Handled when awaited; a dropped one has no reader.
+  return { ctx: own, answer };
+}
+
 export async function handleDNSQuery(request: Request, ctx: RequestContext): Promise<Response> {
   const start = Date.now();
   const { config } = ctx;
@@ -238,13 +261,25 @@ async function answerQuestion(query: ArrayBuffer, clientIP: string, cors: Header
 
   // Empty for a query about the root zone, which no rule can match.
   const domain = extractAllDomains(query)[0] ?? '';
+  const early = domain ? startEarly(query, domain, clientIP, ctx, deadline) : null;
   const handled = domain ? await applyDomainPolicy(query, domain, clientIP, cors, ctx, deadline) : null;
-  if (handled) return handled;
+  if (handled) {
+    if (early) {
+      early.ctx.discarded = true;
+      // Let the attempt finish so that its circuit breaker ticket is returned.
+      ctx.waitUntil(early.answer.catch(() => {}));
+    }
+    return handled;
+  }
 
   try {
     // X-Upstream cho biết câu trả lời đến từ đâu (Gateway, Gateway-Fallback,
     // NextDNS-FailOpen, ...). Thiếu nó thì fail-open trông y hệt Gateway.
-    const { data, upstream } = await resolveQuery(query, clientIP, domain, ctx, deadline);
+    const { data, upstream } = await (early?.answer ?? resolveQuery(query, clientIP, domain, ctx, deadline));
+    if (early) {
+      ctx.gatewayErrors = early.ctx.gatewayErrors;
+      ctx.failOpen = early.ctx.failOpen;
+    }
     ctx.servfail = isServfail(data);
     return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': upstream }) });
   } catch {
