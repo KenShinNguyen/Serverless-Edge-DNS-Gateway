@@ -14,6 +14,10 @@ Trang đăng nhập là tài nguyên tĩnh công khai. Trình duyệt gửi toke
 - **Lượt thử lỗi** tính các lần gọi Gateway lỗi hoặc trả về SERVFAIL có thể thử lại. Một truy vấn có thể gặp hai lỗi rồi vẫn thành công. Circuit đang mở bỏ qua lần gọi nên không tính thêm lỗi. **SERVFAIL** đếm phản hồi DNS có mã 2 đến client. **Fail-open** đếm phản hồi do NextDNS dự phòng trả về sau khi Gateway lỗi, không tính định tuyến NextDNS theo tên miền.
 - **Cache quy tắc** tính từ lúc isolate khởi động. Hit rate là `hits / (hits + misses)` của Cache API khi đọc bộ quy tắc. Các lần đọc trực tiếp từ RAM và chỉ mục nhúng không tăng số đếm. Đây là cache quy tắc, không đo cache câu trả lời DNS của thiết bị.
 - **Lượt đọc R2** (`rules_io.r2_reads`) đếm số lần thử đọc quy tắc từ R2, kể cả lần đọc lỗi hoặc do kiểm tra sức khoẻ. **Dùng chung lượt tải** (`rules_io.shard_followers`) đếm số truy vấn gặp một phần bộ lọc đang được tải trong cùng isolate. Nếu lượt tải đầu bị gián đoạn hoặc quá chậm, truy vấn sau có thể tự đọc lại. Vì vậy số này không đo trực tiếp số lượt đọc tiết kiệm được. `rules_io.manifest_cache_hits` (chỉ có trong JSON của `/metrics`) là 1 nếu isolate khởi động bằng `latest.json` từ cache tại edge thay vì đọc R2. Nếu số này luôn là 0 ở mọi isolate, Cache API không có tác dụng trên tên miền đang dùng.
+- **Truy vấn lặp** (`dns_repeats`) ước tính lợi ích nếu Worker có cache câu trả lời DNS. Worker **chưa** có cache này và mọi truy vấn vẫn đi Gateway. `queries` là số truy vấn được Gateway trả lời (không tính SERVFAIL và fail-open). `hits_60s` và `hits_3600s` là số truy vấn mà cache trong isolate đã có thể trả lời, khi giữ câu trả lời theo TTL nhưng tối đa 60 giây hoặc 1 giờ. Tỷ lệ lặp bằng `hits / queries`.
+  - Số liệu tính từ lúc isolate khởi động, không theo cửa sổ 15 hay 60 phút. Để gộp nhiều lần đọc, chỉ lấy lần đọc cuối của mỗi isolate. Hai lần đọc có `first_query` khác nhau là từ hai isolate khác nhau.
+  - Mỗi isolate chỉ thấy truy vấn của chính nó, nên cache dùng chung cả trung tâm dữ liệu có thể đạt tỷ lệ cao hơn.
+  - Worker chỉ giữ mã băm 32 bit của tối đa 1.000 câu hỏi cho mỗi mức trong RAM, không giữ tên miền.
 
 ## Tổng hợp nhiều isolate (tuỳ chọn)
 

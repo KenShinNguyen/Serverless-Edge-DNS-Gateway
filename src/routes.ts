@@ -226,6 +226,8 @@ export async function handleMetrics(request: Request, ctx: RequestContext, autho
     rules: { status: rules.status, count: rules.ruleCount, shards_loaded: rules.shardsLoaded },
     cache: state.rules.getCacheStats(),
     rules_io: state.rules.getIoStats(),
+    // Gateway lookups that an answer cache in this isolate would have saved.
+    dns_repeats: state.repeats.snapshot(),
     circuits: {
       primary: circuitHealth(ctx, env.UPSTREAM_PRIMARY),
       fallback: circuitHealth(ctx, env.UPSTREAM_FALLBACK)

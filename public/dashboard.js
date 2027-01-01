@@ -71,7 +71,9 @@ function render(data) {
     return;
   }
   details('blocks', [['Tên miền', t.domain], ['Tên miền nội bộ', t.private], ['Loại truy vấn', t.type], ['Tổng cộng', t.blocked]]);
+  const repeats = data.dns_repeats;
   details('gateway', [...failures,
+    ['Truy vấn lặp (60 giây / 1 giờ)', repeats ? percent(repeats.hits_60s, repeats.queries) + ' / ' + percent(repeats.hits_3600s, repeats.queries) : '—'],
     ['Gateway chính', circuit(circuits.primary)], ['Gateway phụ', circuit(circuits.fallback)]]);
   details('cache', [['Tỷ lệ cache hit', percent(cache.hits, cache.hits + cache.misses)],
     ['Hit / Miss', number(cache.hits) + ' / ' + number(cache.misses)], ['Lỗi đọc / ghi', cache.read_errors + ' / ' + cache.write_errors],
