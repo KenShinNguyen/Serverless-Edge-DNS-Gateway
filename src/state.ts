@@ -5,11 +5,13 @@ import { gatewayPlan, type GatewayEnv } from './gateway-mode.ts';
 import type { GatewayCircuit } from './gateway-circuit.ts';
 import { GlobalMetrics } from './global-metrics.ts';
 import { DnsMetrics, type Observation } from './metrics.ts';
+import { RepeatCounter } from './repeats.ts';
 import { RuleSnapshotManager } from './rules-engine.ts';
 
 export class IsolateState {
   readonly metrics = new DnsMetrics();
   readonly globalMetrics = new GlobalMetrics();
+  readonly repeats = new RepeatCounter();
   readonly rules = new RuleSnapshotManager();
   private plan?: ReturnType<typeof gatewayPlan>;
 

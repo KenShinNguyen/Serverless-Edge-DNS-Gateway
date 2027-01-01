@@ -248,7 +248,8 @@ export async function handleDNSQuery(request: Request, ctx: RequestContext): Pro
 
 async function answerQuestion(query: ArrayBuffer, clientIP: string, cors: HeaderMap, ctx: RequestContext): Promise<Response> {
   const { config } = ctx;
-  const deadline = Date.now() + DNS_DEADLINE_MS;
+  const arrivedAt = Date.now();
+  const deadline = arrivedAt + DNS_DEADLINE_MS;
 
   // Block unwanted query types early to save upstream requests
   const qtype = extractQtype(query);
@@ -281,6 +282,10 @@ async function answerQuestion(query: ArrayBuffer, clientIP: string, cors: Header
       ctx.failOpen = early.ctx.failOpen;
     }
     ctx.servfail = isServfail(data);
+    // Gateway answers only: elsewhere the answer can depend on the client subnet.
+    if (gatewayRequired(ctx.env) && !ctx.failOpen && !ctx.servfail) {
+      ctx.state.repeats.record(query, data, arrivedAt, Date.now());
+    }
     return new Response(data, { headers: dnsHeaders(cors, data, { 'X-Upstream': upstream }) });
   } catch {
     return new Response('Upstream error', { status: 502, headers: cors });
